@@ -32,7 +32,7 @@ function loadSupabase() {
     s.onerror = () => rej(new Error('Could not load the multiplayer library.')); document.head.appendChild(s);
   });
 }
-const presenceInfo = () => ({ id: net.id, name: myName(), team: net.team, host: mp.isHost, color: skinColor() });
+const presenceInfo = () => ({ id: net.id, name: myName(), team: net.team, host: mp.isHost, color: skinColor(), kind: skinKind() });
 const hostPresent = () => [...mp.players.values()].some((p) => p.host);
 function send(payload) { if (mp.ch) mp.ch.send({ type: 'broadcast', event: 'm', payload }); }
 
@@ -69,7 +69,7 @@ function mpFail(msg) {
 }
 function onPresence() {
   const st = mp.ch.presenceState(); mp.players.clear();
-  for (const k in st) { const m = st[k][0]; if (m && m.id) mp.players.set(m.id, { id: m.id, name: String(m.name || 'Guest').slice(0, 14), team: +m.team || 0, host: !!m.host, color: m.color || '#2f9bff' }); }
+  for (const k in st) { const m = st[k][0]; if (m && m.id) mp.players.set(m.id, { id: m.id, name: String(m.name || 'Guest').slice(0, 14), team: +m.team || 0, host: !!m.host, color: m.color || '#2f9bff', kind: KINDS.includes(m.kind) ? m.kind : 'citizen' }); }
   const seenNames = new Map();                      // two people with the same name become "Name", "Name 2"... so nobody is confused
   for (const p of [...mp.players.values()].sort((x, y) => (x.id < y.id ? -1 : 1))) { const k = p.name.toLowerCase(), c = seenNames.get(k) || 0; seenNames.set(k, c + 1); if (c) p.name = (p.name.slice(0, 11) + ' ' + (c + 1)).trim(); }
   if (hostPresent()) mp.hostSeen = true;
@@ -112,7 +112,7 @@ const b64 = (arr) => {
 const unb64 = (str) => { if (!str) return []; const s = atob(str), u8 = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i); return new Int16Array(u8.buffer); };
 
 /* ----------------------------------------------------------------- HOST side ---- */
-function crowdMetas() { return crowds.map((c) => ({ id: c.id, name: c.name, color: c.color, team: c.team })); }
+function crowdMetas() { return crowds.map((c) => ({ id: c.id, name: c.name, color: c.color, team: c.team, kind: c.kind })); }
 function hostStartMatch() {
   const roster = [...mp.players.values()];
   resetWorld(); net.mode = 'host'; net.events = []; mp.started = true; mp.ended = false; mp.lastFull = -99; mp.snapAcc = 0;
@@ -123,7 +123,7 @@ function hostStartMatch() {
     const a = (i / list.length) * TAU + rnd(-0.12, 0.12), ax = clamp(WORLD / 2 + Math.cos(a) * WORLD * 0.31, 260, WORLD - 260), ay = clamp(WORLD / 2 + Math.sin(a) * WORLD * 0.31, 260, WORLD - 260);
     for (const p of g) {
       const col = teamColor(p.team) || p.color || '#2f9bff';
-      const c = makeCrowd(p.name, col, ax + rnd(-130, 130), ay + rnd(-130, 130), p.id === net.id, 0, { id: p.id, team: p.team, remote: p.id !== net.id });
+      const c = makeCrowd(p.name, col, ax + rnd(-130, 130), ay + rnd(-130, 130), p.id === net.id, 0, { id: p.id, team: p.team, remote: p.id !== net.id, kind: p.kind });
       c.fx.shield = game.time + 5; if (p.id === net.id) player = c;
     }
   });
@@ -146,7 +146,7 @@ function hostSyncPlayers() {
   let added = false;
   for (const p of mp.players.values()) {
     if (crowdById(p.id)) continue;
-    const sp = findSpawn(), c = makeCrowd(p.name, teamColor(p.team) || p.color, sp.x, sp.y, false, 0, { id: p.id, team: p.team, remote: true });
+    const sp = findSpawn(), c = makeCrowd(p.name, teamColor(p.team) || p.color, sp.x, sp.y, false, 0, { id: p.id, team: p.team, remote: true, kind: p.kind });
     c.fx.shield = game.time + 5; added = true; feed(p.name + ' joined the match', '#ffffff');
   }
   for (const c of crowds.slice()) if (c.remote && !mp.players.has(c.id)) { dropCrowd(c); feed(c.name + ' left', '#ffffff'); }
@@ -217,7 +217,7 @@ function clientStartMatch(m) {
 function ensureCrowds(list) {
   for (const meta of list) {
     if (crowdById(meta.id)) continue;
-    const c = makeCrowd(meta.name, meta.color, WORLD / 2, WORLD / 2, meta.id === net.id, 0, { id: meta.id, team: meta.team });
+    const c = makeCrowd(meta.name, meta.color, WORLD / 2, WORLD / 2, meta.id === net.id, 0, { id: meta.id, team: meta.team, kind: meta.kind });
     c.alive = false; freeUnit(c.leader);                              // appears when the first snapshot says where it is
     if (meta.id === net.id) player = c;
   }
@@ -369,7 +369,7 @@ function netBackToLobby() { if (mp.isHost) send({ t: 'lobby' }); toLobbyView(); 
 function netLeave(msg) {
   mpDisconnect(); net.mode = 'solo'; net.uiOpen = false; net.team = 0; net.events = [];
   $('lobby').classList.add('hidden'); $('mpMenu').classList.add('hidden'); $('teams').innerHTML = '';
-  $('restartBtn').textContent = 'Restart (R)'; el.overlay.classList.remove('mpResult');
+  $('restartBtn').textContent = 'Restart' + KB('R'); el.overlay.classList.remove('mpResult');
   startGame(); game.state = 'menu'; showOverlay('Crowd Rush', mp.menuMsg || '', 'Play'); el.overlay.classList.remove('hidden');
   if (msg) { setMpError(msg); openMpMenu(true); }
 }

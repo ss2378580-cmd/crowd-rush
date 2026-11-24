@@ -15,8 +15,9 @@ const CONFIG = {
   // Coins: earned every round (a lot more when you WIN), spent in the shop on skins and permanent upgrades.
   economy: { winCoins: 100, loseDivisor: 20 },   // win = winCoins + peak/5; loss = peak/loseDivisor
   skins: [
-    { name: 'Azure', color: '#2f9bff', price: 0 }, { name: 'Crimson', color: '#ff4d4d', price: 150 }, { name: 'Lime', color: '#7bd83a', price: 300 },
-    { name: 'Violet', color: '#a855f7', price: 500 }, { name: 'Rose', color: '#ff6fb5', price: 800 }, { name: 'Gold', color: '#ffcf33', price: 1000 },
+    { name: 'Azure', kind: 'citizen', color: '#2f9bff', price: 0 }, { name: 'Crimson', kind: 'ninja', color: '#ff4d4d', price: 150 }, { name: 'Lime', kind: 'zombie', color: '#7bd83a', price: 300 },
+    { name: 'Violet', kind: 'robot', color: '#a855f7', price: 500 }, { name: 'Rose', kind: 'cowboy', color: '#ff6fb5', price: 800 }, { name: 'Gold', kind: 'viking', color: '#ffcf33', price: 1000 },
+    { name: 'Teal', kind: 'astro', color: '#2ec4b6', price: 650 },
   ],
   upgrades: [
     { id: 'head', name: 'Head Start', desc: 'Start each round with +2 people', prices: [200, 450, 900] },
@@ -70,7 +71,7 @@ const CONFIG = {
   },
   // Zoom starts very close at crowd size 1 and pulls back smoothly as the crowd grows:
   // zoom = zoomMax * (1 + (size-1)/zoomSizeScale) ^ -zoomPower, never below zoomMax * minZoomRatio.
-  camera: { tilt: 0.6, horizon: 0.2, playerRow: 0.7, kFogStart: 0.6, kFogEnd: 0.28, // tilt: 0 = flat top-down, higher = steeper foreshortening; fog hides the far map
+  camera: { tilt: 0.6, horizon: 0.2, playerRow: 0.7, kFogStart: 0.6, kFogEnd: 0.28, portrait: { horizon: 0.09, playerRow: 0.74, kFogStart: 0.4, kFogEnd: 0.17 }, // tilt: 0 = flat top-down, higher = steeper foreshortening; fog hides the far map
     zoomMax: 1.15, touchZoomMax: 0.9, zoomSizeScale: 14, zoomPower: 0.45, minZoomRatio: 0.27, follow: 6, zoomFollow: 0.9 }, // zoomFollow: lower = slower zoom animation
   // Big crowds are shown as bigger "group" figures: every 5 same-sized people merge into 1 figure (the count stays exact).
   crowd: { maxVisual: 120, mergeGroup: 5 },
@@ -100,7 +101,7 @@ const units = [];
 const freeUnits = [];
 for (let i = 0; i < CONFIG.units.maxUnits; i++) {
   const u = { uid: i, active: false, x: 0, y: 0, vx: 0, vy: 0, r: CONFIG.units.radius,
-              crowd: null, idx: 0, ox: 0, oy: 0, isLeader: false, shade: 0, face: 1, popT: -9, w: 1 };
+              crowd: null, idx: 0, ox: 0, oy: 0, isLeader: false, shade: 0, face: 1, view: 1, popT: -9, w: 1 };
   units.push(u);
   freeUnits.push(u);
 }
@@ -108,7 +109,7 @@ function allocUnit(x, y) {
   const u = freeUnits.pop();
   if (!u) return null;
   u.active = true; u.x = x; u.y = y; u.vx = 0; u.vy = 0; u.crowd = null; u.isLeader = false;
-  u.r = CONFIG.units.radius; u.ox = rnd(-1, 1); u.oy = rnd(-1, 1); u.shade = (Math.random() * 3) | 0; u.face = Math.random() < 0.5 ? 1 : -1; u.popT = -9; u.w = 1; // w = how many people this figure stands for
+  u.r = CONFIG.units.radius; u.ox = rnd(-1, 1); u.oy = rnd(-1, 1); u.shade = (Math.random() * CIV_VARIANTS) | 0; u.view = 1; u.face = Math.random() < 0.5 ? 1 : -1; u.popT = -9; u.w = 1; // w = how many people this figure stands for
   return u;
 }
 function freeUnit(u) { if (!u.active) return; u.active = false; u.crowd = null; freeUnits.push(u); }
@@ -245,9 +246,10 @@ function sfxBig() { beep(220, 0.35, 'sawtooth', 0.09, 60); }
 function sfxPower() { [660, 880, 1320].forEach((f, i) => setTimeout(() => beep(f, 0.12, 'triangle', 0.09), i * 70)); }
 function sfxWin() { [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => beep(f, 0.18, 'triangle', 0.1), i * 110)); }
 function sfxLose() { [392, 330, 262, 196].forEach((f, i) => setTimeout(() => beep(f, 0.22, 'sawtooth', 0.08), i * 130)); }
+const KB = (k) => (input.touch ? '' : ' (' + k + ')');          // keyboard hint, hidden on phones
 function toggleMute() {
   muted = !muted; initAudio();
-  document.getElementById('muteBtn').textContent = 'Sound: ' + (muted ? 'off' : 'on') + ' (M)';
+  document.getElementById('muteBtn').textContent = 'Sound: ' + (muted ? 'off' : 'on') + KB('M');
 }
 
 /* ---------------------------------------------------------------------
@@ -272,7 +274,7 @@ let crowdSeq = 0;
 const game = { state: 'menu', time: 0, timeLeft: CONFIG.round.seconds, shake: 0, peak: 0 };
 let crowds = [];
 let player = null;
-const cam = { px: -9999, py: 0, x: WORLD / 2, y: WORLD / 2, zoom: 1, shx: 0, shy: 0, Wc: 1280, Hc: 720, yh: 144, yf: 504, Dp: 600, dyN: 1500, dyS: 400 };
+const cam = { kS: 0.6, kE: 0.28, px: -9999, py: 0, x: WORLD / 2, y: WORLD / 2, zoom: 1, shx: 0, shy: 0, Wc: 1280, Hc: 720, yh: 144, yf: 504, Dp: 600, dyN: 1500, dyS: 400 };
 let save = { best: 0, wins: 0, skin: 0, coins: 0, name: '', owned: null, up: { head: 0, magnet: 0, boost: 0 } };
 try { const s = JSON.parse(localStorage.getItem('crowdrush.v1')); if (s) save = Object.assign(save, s); } catch (e) { /* storage unavailable */ }
 if (!Array.isArray(save.owned)) {              // first run with the shop: keep skins earned under the old unlock rules
@@ -376,6 +378,7 @@ function checkMilestones() {
 /* Skins */
 const skinOwned = (i) => save.owned.includes(i);
 const upLevel = (id) => (save.up && save.up[id]) || 0;
+function skinKind() { const sk = CONFIG.skins[save.skin]; return sk && skinOwned(save.skin) ? sk.kind : CONFIG.skins[0].kind; }
 function skinColor() { const sk = CONFIG.skins[save.skin]; return sk && skinOwned(save.skin) ? sk.color : CONFIG.skins[0].color; }
 
 /* Magnet: crowds pull nearby civilians toward them (leaders strongly, followers a little). */
@@ -432,7 +435,7 @@ function makeCrowd(name, color, x, y, isPlayer, followers, opts) {
   L.isLeader = true; L.r = CONFIG.units.leaderRadius;
   resolveBuildings(L); x = L.x; y = L.y;     // never spawn inside a building
   const c = {
-    id: (opts && opts.id) || 'c' + (++crowdSeq), team: (opts && opts.team) || 0, remote: !!(opts && opts.remote), inAngle: 0, inBoost: false, respawnAt: 0, net: null,
+    id: (opts && opts.id) || 'c' + (++crowdSeq), kind: (opts && KINDS.includes(opts.kind) ? opts.kind : KINDS[(Math.random() * KINDS.length) | 0]), team: (opts && opts.team) || 0, remote: !!(opts && opts.remote), inAngle: 0, inBoost: false, respawnAt: 0, net: null,
     name, color, isPlayer, alive: true, leader: L, units: [], angle: rnd(0, TAU), targetAngle: 0,
     boost: CONFIG.boost.max, boostLock: false, boosting: false, speed: 0, kills: 0,
     count: 1, fx: {}, trail: new Float32Array(CONFIG.flock.trailLen * 2), trailHead: 0,
@@ -446,7 +449,7 @@ function makeCrowd(name, color, x, y, isPlayer, followers, opts) {
     c.trail[i * 2 + 1] = clamp(y - by * i * CONFIG.flock.trailStep, 10, WORLD - 10);
   }
   for (let i = 0; i < followers; i++) addFollower(c, x - bx * (14 + i * 9), y - by * (14 + i * 9));
-  c.spr = getSprite(c.color, false); c.sprL = getSprite(c.color, true); // prebuild sprites
+  crowdSprite(c, true, 0); crowdSprite(c, false, 0); crowdSprite(c, false, 1);   // create the looks up front
   crowds.push(c);
   return c;
 }
@@ -855,66 +858,256 @@ function updateCamera(dt) {
 /* ---------------------------------------------------------------------
    GRAPHICS - sprites are pre-rendered once per colour, then stamped with drawImage
    --------------------------------------------------------------------- */
-const SS = 2;                       // sprite supersampling for crisp edges
+/* =====================================================================
+   CHARACTERS - seven different "species" of person, each drawn from 4 viewpoints (back, front, left, right) with a
+   6-frame walk cycle. Frames are painted on demand into small canvases and then just stamped with drawImage.
+   Look: glossy hyper-casual figures - sphere heads with a specular highlight, soft rim shading, dark outlines,
+   a coloured ring on the ground that shows which crowd a person belongs to.
+   ===================================================================== */
+const SS = input.touch ? 1.5 : 2;    // sprite supersampling (lower on phones to save memory)
 const UNIT_SCALE = 1.25;
+const WALK_FRAMES = 6;
+const KINDS = ['citizen', 'ninja', 'robot', 'zombie', 'cowboy', 'astro', 'viking'];
+const KIND_LABEL = { citizen: 'Citizen', ninja: 'Ninja', robot: 'Robot', zombie: 'Zombie', cowboy: 'Cowboy', astro: 'Astronaut', viking: 'Viking' };
+const SKIN_TONES = ['#f6d3ae', '#ebbb8e', '#cf9a6b', '#a9724a', '#74492b'];
+const HAIR_COLS = ['#2a1b10', '#5b3b20', '#b07a35', '#e0bc62', '#1d1f27', '#8e3a2c'];
+const CIV_CLOTHES = ['#8f99ab', '#a69e8c', '#7f8d88', '#9c91a2', '#8b95a3', '#b3ab97', '#7e8c9e', '#a3928a'];  // muted, so neutrals never look like a team
+const CIV_PANTS = ['#4b5566', '#5a5148', '#3e4a52', '#524a5e'];
+const OUT = 'rgba(12,16,30,0.78)';
 const spriteCache = new Map();
-/* One person, lit from the top-left: shaded torso, sphere head with a face, swinging arms and legs. */
-function drawPerson(g, color, leader, k, dir) {
-  const sw = Math.sin(k * Math.PI / 2), edge = leader ? '#ffffff' : 'rgba(0,0,0,0.55)', lw = leader ? 1.5 : 1.1;
-  const shade = (a) => 'rgba(0,0,0,' + a + ')', light = (a) => 'rgba(255,255,255,' + a + ')';
-  g.fillStyle = shade(0.34); g.beginPath(); g.ellipse(dir * 0.5, 1.6, 10, 4, 0, 0, TAU); g.fill();            // ground shadow
-  for (const [lx, ly] of [[-3.5, 1.2 - Math.max(0, sw) * 3.2], [3.5, 1.2 - Math.max(0, -sw) * 3.2]]) {      // legs + shoes
-    g.fillStyle = color; g.beginPath(); g.roundRect(lx - 2.3, -6, 4.6, ly + 6, 2); g.fill();
-    g.fillStyle = shade(0.42); g.fill(); g.strokeStyle = edge; g.lineWidth = lw * 0.7; g.stroke();
-    g.fillStyle = '#171b26'; g.beginPath(); g.ellipse(lx + dir * 0.9, ly + 0.7, 3.2, 2, 0, 0, TAU); g.fill();
+
+/* ---- colour helpers (accept #rrggbb, hsl(...) and rgb(...)) ---- */
+const _rgbCache = new Map();
+function toRGB(c) {
+  let v = _rgbCache.get(c); if (v) return v;
+  if (c[0] === '#') { const n = parseInt(c.slice(1), 16); v = [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+  else if (c[0] === 'r') { const m = c.match(/[\d.]+/g); v = [+m[0], +m[1], +m[2]]; }
+  else {
+    const m = c.match(/[\d.]+/g), h = +m[0] / 360, s = +m[1] / 100, l = +m[2] / 100, q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+    const f = (t) => { if (t < 0) t += 1; if (t > 1) t -= 1; return t < 1 / 6 ? p + (q - p) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p; };
+    v = [Math.round(f(h + 1 / 3) * 255), Math.round(f(h) * 255), Math.round(f(h - 1 / 3) * 255)];
   }
-  // torso
-  g.beginPath(); g.roundRect(-6.6, -13.5, 13.2, 13, 5.2);
-  g.fillStyle = color; g.fill();
-  let gr = g.createLinearGradient(-6.6, 0, 6.6, 0);
-  gr.addColorStop(0, light(0.42)); gr.addColorStop(0.45, light(0)); gr.addColorStop(1, shade(0.42));
+  _rgbCache.set(c, v); return v;
+}
+function mixC(a, b, t) {
+  const x = toRGB(a), y = toRGB(b);
+  return 'rgb(' + Math.round(x[0] + (y[0] - x[0]) * t) + ',' + Math.round(x[1] + (y[1] - x[1]) * t) + ',' + Math.round(x[2] + (y[2] - x[2]) * t) + ')';
+}
+const darker = (c, t) => mixC(c, '#0a0e1c', t), lighter = (c, t) => mixC(c, '#ffffff', t);
+
+/* ---- drawing primitives ---- */
+function limb(g, x0, y0, x1, y1, w, fill) {            // a rounded tube with outline and a soft highlight
+  g.lineCap = 'round';
+  g.strokeStyle = OUT; g.lineWidth = w + 1.7; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+  g.strokeStyle = fill; g.lineWidth = w; g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,0.22)'; g.lineWidth = w * 0.28; g.beginPath(); g.moveTo(x0 - w * 0.2, y0); g.lineTo(x1 - w * 0.2, y1); g.stroke();
+}
+function sphere(g, x, y, r, base, hl) {                // glossy ball: base colour, specular highlight, dark rim
+  g.fillStyle = base; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+  const gr = g.createRadialGradient(x - r * 0.38, y - r * 0.45, r * 0.08, x, y, r * 1.08);
+  gr.addColorStop(0, 'rgba(255,255,255,' + (hl === undefined ? 0.75 : hl) + ')'); gr.addColorStop(0.42, 'rgba(255,255,255,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.4)');
+  g.fillStyle = gr; g.fill(); g.strokeStyle = OUT; g.lineWidth = 1.2; g.stroke();
+}
+function slab(g, x, y, w, h, rad, base) {              // rounded body part lit from the top-left
+  g.beginPath(); g.roundRect(x, y, w, h, rad); g.fillStyle = base; g.fill();
+  let gr = g.createLinearGradient(x, 0, x + w, 0); gr.addColorStop(0, 'rgba(255,255,255,0.38)'); gr.addColorStop(0.5, 'rgba(255,255,255,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.4)');
   g.fillStyle = gr; g.fill();
-  gr = g.createLinearGradient(0, -13.5, 0, -0.5); gr.addColorStop(0, light(0.18)); gr.addColorStop(0.6, shade(0)); gr.addColorStop(1, shade(0.3));
-  g.fillStyle = gr; g.fill(); g.strokeStyle = edge; g.lineWidth = lw; g.stroke();
-  g.fillStyle = shade(0.35); g.fillRect(-6.2, -4.2, 12.4, 1.8);                                              // belt
-  // arms (swing opposite to the legs) with hands
-  for (const [ax, sg] of [[-8.4, 1], [8.4, -1]]) {
-    const hy = -5.2 + sw * 2.8 * sg;
-    g.lineCap = 'round'; g.strokeStyle = edge; g.lineWidth = 4.6 + lw * 0.6; g.beginPath(); g.moveTo(ax * 0.82, -11); g.lineTo(ax, hy); g.stroke();
-    g.strokeStyle = color; g.lineWidth = 3.6; g.stroke();
-    g.strokeStyle = ax < 0 ? light(0.3) : shade(0.3); g.lineWidth = 1.4; g.stroke();
-    g.fillStyle = '#f2c9a5'; g.beginPath(); g.arc(ax, hy + 1.4, 2.2, 0, TAU); g.fill();
-  }
-  // head: sphere with specular highlight and a lighter face patch turned to the walking direction
-  g.beginPath(); g.arc(0, -19, 7.2, 0, TAU); g.fillStyle = color; g.fill();
-  gr = g.createRadialGradient(-2.8, -22, 0.8, 0, -19, 8);
-  gr.addColorStop(0, light(0.8)); gr.addColorStop(0.5, light(0.06)); gr.addColorStop(1, shade(0.4));
-  g.fillStyle = gr; g.fill(); g.strokeStyle = edge; g.lineWidth = lw; g.stroke();
-  g.fillStyle = '#f6d6b8'; g.beginPath(); g.ellipse(dir * 1.9, -18.4, 4.5, 3.8, 0, 0, TAU); g.fill();
-  g.strokeStyle = shade(0.25); g.lineWidth = 0.7; g.stroke();
-  g.fillStyle = '#12161f'; g.beginPath(); g.arc(dir * 1.9 - 1.6, -18.6, 0.95, 0, TAU); g.arc(dir * 1.9 + 1.6, -18.6, 0.95, 0, TAU); g.fill();
-  if (leader) {                                                                                                // crown
-    g.beginPath(); g.moveTo(-5.6, -24.2); g.lineTo(-6.2, -31); g.lineTo(-3, -28); g.lineTo(0, -32.4); g.lineTo(3, -28); g.lineTo(6.2, -31); g.lineTo(5.6, -24.2); g.closePath();
-    gr = g.createLinearGradient(-6, 0, 6, 0); gr.addColorStop(0, '#fff0a0'); gr.addColorStop(0.5, '#ffd23f'); gr.addColorStop(1, '#c58a12');
-    g.fillStyle = gr; g.fill(); g.strokeStyle = '#8a5a0c'; g.lineWidth = 1; g.stroke();
-    g.fillStyle = '#ff4d6d'; g.beginPath(); g.arc(0, -26.6, 1.2, 0, TAU); g.fill();
-  }
+  gr = g.createLinearGradient(0, y, 0, y + h); gr.addColorStop(0, 'rgba(255,255,255,0.14)'); gr.addColorStop(0.65, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.3)');
+  g.fillStyle = gr; g.fill(); g.strokeStyle = OUT; g.lineWidth = 1.2; g.stroke();
 }
-/* 4 walk frames x 2 facing directions per colour, pre-rendered once. */
-function getSprite(color, leader) {
-  const key = color + (leader ? 'L' : '');
+function eye(g, x, y, rx, ry, pupil) {
+  g.fillStyle = '#fff'; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, TAU); g.fill(); g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 0.6; g.stroke();
+  g.fillStyle = pupil || '#151a28'; g.beginPath(); g.ellipse(x + rx * 0.1, y + ry * 0.1, rx * 0.55, ry * 0.7, 0, 0, TAU); g.fill();
+  g.fillStyle = '#fff'; g.beginPath(); g.arc(x - rx * 0.12, y - ry * 0.28, rx * 0.2, 0, TAU); g.fill();
+}
+
+/* ---- the figure itself ---- */
+function drawCharacter(g, sp, view, ph) {
+  const kind = sp.kind, S = Math.sin(ph), moving = sp.moving !== false, v = view === 'L' ? 'R' : view, side = v === 'R';
+  const main = sp.color, dark = darker(main, 0.42), light = lighter(main, 0.4);
+  const skin = kind === 'zombie' ? '#9ccf72' : sp.skin, hair = sp.hair;
+  const pants = kind === 'robot' ? '#aeb8ca' : kind === 'astro' ? '#eef2fa' : kind === 'ninja' ? darker(main, 0.35) : kind === 'civ' ? sp.pants : kind === 'viking' ? '#6a4a2e' : kind === 'cowboy' ? '#3e5f93' : darker(main, 0.55);
+  const shoe = kind === 'robot' ? darker(main, 0.2) : kind === 'ninja' ? '#14182a' : kind === 'astro' ? darker(main, 0.1) : '#251d1a';
+  g.save(); if (view === 'L') g.scale(-1, 1);
+  // ground: crowd ring + contact shadow
+  if (sp.ring) { g.fillStyle = main; g.globalAlpha = 0.28; g.beginPath(); g.ellipse(0, 1.4, 10.5, 4.2, 0, 0, TAU); g.fill(); g.globalAlpha = 0.95; g.strokeStyle = main; g.lineWidth = 2.1; g.stroke(); g.globalAlpha = 1; }
+  g.fillStyle = 'rgba(0,0,0,0.32)'; g.beginPath(); g.ellipse(0, 1.2, 7.6, 2.9, 0, 0, TAU); g.fill();
+  const bob = moving ? -Math.abs(S) * 1.15 : 0;
+
+  // --- legs ---
+  const leg = (hx, hy, fx, fy, col) => { limb(g, hx, hy, fx, fy, 4.6, col); g.fillStyle = shoe; g.beginPath(); g.ellipse(fx + (side ? 1.3 : 0), fy + 0.6, side ? 3.4 : 3.1, 2.1, 0, 0, TAU); g.fill(); g.strokeStyle = OUT; g.lineWidth = 1; g.stroke(); };
+  if (side) {
+    const a = 0.8 * S, L = 7.1, hy = -7.4;
+    leg(0, hy, Math.sin(-a) * L, hy + Math.cos(a) * L, darker(pants, 0.28));               // far leg
+  } else {
+    for (const sx of [-1, 1]) { const lift = Math.max(0, S * sx) * 2.6; leg(sx * 3, -7.6, sx * 3.5, -lift - 0.2, pants); }
+  }
+  g.save(); g.translate(0, bob);
+
+  // --- backpack / cape (behind the body in back view, drawn later) ---
+  const bw = side ? 8.2 : 12.6, bx = -bw / 2, ty = -16.4, th = 10.4;
+  if (side) {                                          // far arm
+    const a = -0.9 * S; limb(g, 0.4, -14.4, 0.4 + Math.sin(a) * 6.6, -14.4 + Math.cos(a) * 6.6, 3.6, darker(kind === 'robot' ? '#aeb8ca' : kind === 'zombie' ? skin : main, 0.3));
+  }
+  // --- torso ---
+  const torsoCol = kind === 'robot' ? '#cdd5e3' : kind === 'astro' ? '#f1f4fb' : kind === 'ninja' ? darker(main, 0.25) : kind === 'viking' ? main : kind === 'cowboy' ? lighter(main, 0.25) : main;
+  if (kind === 'astro' && v === 'B') { slab(g, -5.2, -17.4, 10.4, 10, 3, '#c9cfdc'); }                   // life-support pack
+  slab(g, bx, ty, bw, th, 4.2, torsoCol);
+  g.save(); g.beginPath(); g.roundRect(bx, ty, bw, th, 4.2); g.clip();
+  if (kind === 'citizen' || kind === 'civ') {
+    g.fillStyle = 'rgba(255,255,255,0.28)'; if (v === 'F') { g.beginPath(); g.moveTo(-2.6, ty); g.lineTo(0, ty + 3); g.lineTo(2.6, ty); g.fill(); }
+    if (kind === 'citizen') { g.fillStyle = lighter(main, 0.35); g.fillRect(bx, ty + 4.6, bw, 1.8); }                   // chest stripe
+  } else if (kind === 'ninja') {
+    g.fillStyle = sp.accent; g.fillRect(bx, ty + 6.4, bw, 2.2);                                                           // sash
+    if (v === 'F') { g.strokeStyle = 'rgba(255,255,255,0.18)'; g.lineWidth = 1; g.beginPath(); g.moveTo(-4, ty); g.lineTo(2, ty + 6); g.stroke(); }
+  } else if (kind === 'robot') {
+    g.fillStyle = main; g.fillRect(-3.4, ty + 2, 6.8, 4.4); g.fillStyle = '#fff6'; g.fillRect(-3.4, ty + 2, 6.8, 1.2);
+    g.fillStyle = '#ff5a5f'; g.beginPath(); g.arc(-1.6, ty + 4.4, 0.8, 0, TAU); g.fill(); g.fillStyle = '#4ade80'; g.beginPath(); g.arc(1.6, ty + 4.4, 0.8, 0, TAU); g.fill();
+  } else if (kind === 'zombie') {
+    g.fillStyle = darker(main, 0.35); for (let i = 0; i < 4; i++) { g.beginPath(); g.moveTo(bx + i * (bw / 4), ty + th); g.lineTo(bx + i * (bw / 4) + bw / 8, ty + th - 3.2); g.lineTo(bx + (i + 1) * (bw / 4), ty + th); g.fill(); }
+    g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 0.8; g.beginPath(); g.moveTo(-3, ty + 2); g.lineTo(-1, ty + 4); g.moveTo(2, ty + 1); g.lineTo(4, ty + 3); g.stroke();
+  } else if (kind === 'cowboy') {
+    g.fillStyle = '#7a4f2b'; g.fillRect(bx, ty, bw * 0.3, th); g.fillRect(bx + bw * 0.7, ty, bw * 0.3, th);              // leather vest
+    g.fillStyle = '#4a2f18'; g.fillRect(bx, ty + 7.6, bw, 1.6); g.fillStyle = '#ffd23f'; g.fillRect(-1.5, ty + 7.4, 3, 2);   // belt + buckle
+  } else if (kind === 'astro') {
+    g.fillStyle = main; g.fillRect(bx, ty + 1.5, bw, 2.2); g.fillStyle = '#c9cfdc'; g.fillRect(-2.2, ty + 4.5, 4.4, 3.4);
+    g.fillStyle = '#ff5a5f'; g.beginPath(); g.arc(-0.9, ty + 6.2, 0.7, 0, TAU); g.fill();
+  } else if (kind === 'viking') {
+    g.fillStyle = '#d9d2c4'; g.fillRect(bx, ty, bw, 3);                                                                    // fur collar
+    g.fillStyle = '#5a3a1e'; g.fillRect(bx, ty + 7.2, bw, 1.8);
+    g.fillStyle = lighter(main, 0.3); g.fillRect(bx, ty + 4, bw, 1.4);
+  }
+  g.restore();
+  // zombie / robot / viking extras that sit on top of the torso
+  if (kind === 'viking' && v === 'B') { g.fillStyle = '#8b5a2b'; g.beginPath(); g.arc(0, ty + 5, 4.4, 0, TAU); g.fill(); g.strokeStyle = OUT; g.lineWidth = 1; g.stroke(); g.fillStyle = '#d9d2c4'; g.beginPath(); g.arc(0, ty + 5, 1.2, 0, TAU); g.fill(); }  // shield on the back
+
+  // --- near arm(s) ---
+  const armCol = kind === 'robot' ? '#aeb8ca' : kind === 'zombie' ? skin : kind === 'astro' ? '#eef2fa' : kind === 'ninja' ? darker(main, 0.3) : kind === 'civ' ? sp.sleeve : kind === 'viking' ? skin : kind === 'cowboy' ? lighter(main, 0.2) : main;
+  const hand = kind === 'ninja' ? darker(main, 0.2) : kind === 'robot' ? '#8892a6' : kind === 'astro' ? main : skin;
+  if (side) {
+    const a = 0.9 * S, hx = 0.4 + Math.sin(a) * 6.6, hy = -14.4 + Math.cos(a) * 6.6;
+    limb(g, 0.4, -14.4, hx, hy, 3.9, armCol); g.fillStyle = hand; g.beginPath(); g.arc(hx, hy + 0.6, 2.2, 0, TAU); g.fill(); g.strokeStyle = OUT; g.lineWidth = 1; g.stroke();
+    // near leg drawn in front of the torso
+    g.restore(); g.save();
+    const la = -0.8 * S, L = 7.1, hy2 = -7.4; leg(0, hy2, Math.sin(-la) * L, hy2 + Math.cos(la) * L, pants);
+    g.translate(0, bob);
+  } else {
+    for (const sx of [-1, 1]) {
+      const sw = S * sx * -1, hx = sx * (bw / 2 + 1.5), hy = -8.6 + sw * 2.4;
+      limb(g, sx * (bw / 2 - 0.6), -14.6, hx, hy, 3.9, armCol); g.fillStyle = hand; g.beginPath(); g.arc(hx, hy + 1, 2.2, 0, TAU); g.fill(); g.strokeStyle = OUT; g.lineWidth = 1; g.stroke();
+    }
+  }
+
+  // --- head ---
+  const hx = side ? 1 : 0, hy = -23.2, hr = 6.9;
+  const headCol = kind === 'ninja' ? darker(main, 0.2) : kind === 'robot' ? '#d7deea' : skin;
+  if (kind === 'viking' && v !== 'B') { /* beard behind the face edge, drawn after the head */ }
+  if (kind === 'robot') {                                                                                       // boxy head + antenna
+    limb(g, hx, hy - 5, hx, hy - 9.5, 1.3, '#8892a6'); sphere(g, hx, hy - 10.2, 1.7, main, 0.7);
+    slab(g, hx - 6.6, hy - 6, 13.2, 11.6, 3.6, headCol);
+  } else sphere(g, hx, hy, hr, headCol, kind === 'ninja' ? 0.45 : 0.75);
+  // face
+  if (v === 'F') {
+    if (kind === 'ninja') { g.fillStyle = '#f0d2b2'; g.beginPath(); g.roundRect(-5.2, hy - 2.2, 10.4, 3.6, 1.8); g.fill(); eye(g, -2.3, hy - 0.4, 1.5, 1.1, '#101524'); eye(g, 2.3, hy - 0.4, 1.5, 1.1, '#101524'); }
+    else if (kind === 'robot') { g.fillStyle = '#101a30'; g.beginPath(); g.roundRect(-5, hy - 2.4, 10, 4.6, 2.2); g.fill(); g.fillStyle = main; g.beginPath(); g.arc(-2.2, hy - 0.1, 1.2, 0, TAU); g.arc(2.2, hy - 0.1, 1.2, 0, TAU); g.fill(); g.fillStyle = 'rgba(255,255,255,0.55)'; g.fillRect(-4.4, hy - 2, 8.8, 0.8); }
+    else if (kind === 'astro') { g.fillStyle = 'rgba(40,70,130,0.55)'; g.beginPath(); g.ellipse(0, hy + 0.3, 5.4, 4.6, 0, 0, TAU); g.fill(); eye(g, -2.1, hy, 1.3, 1.6); eye(g, 2.1, hy, 1.3, 1.6); }
+    else if (kind === 'zombie') { eye(g, -2.3, hy - 0.8, 1.6, 1.7, '#d62828'); eye(g, 2.3, hy - 0.4, 1.3, 1.4, '#151a28'); g.strokeStyle = '#2d4a1f'; g.lineWidth = 1; g.beginPath(); g.moveTo(-2.6, hy + 3.1); g.lineTo(-1, hy + 2.6); g.lineTo(0.5, hy + 3.2); g.lineTo(2.6, hy + 2.6); g.stroke(); g.beginPath(); g.moveTo(3.4, hy - 4.5); g.lineTo(5.2, hy - 2.4); g.stroke(); }
+    else { eye(g, -2.4, hy - 0.4, 1.6, 2, '#151a28'); eye(g, 2.4, hy - 0.4, 1.6, 2, '#151a28');
+      g.strokeStyle = 'rgba(40,20,10,0.7)'; g.lineWidth = 0.9; g.beginPath(); g.moveTo(-3.9, hy - 3); g.lineTo(-1.3, hy - 3.5); g.moveTo(1.3, hy - 3.5); g.lineTo(3.9, hy - 3); g.stroke();
+      g.strokeStyle = '#7a2e22'; g.lineWidth = 1.1; g.beginPath(); g.arc(0, hy + 1.6, 2.2, 0.25, Math.PI - 0.25); g.stroke();
+      g.fillStyle = 'rgba(255,120,120,0.28)'; g.beginPath(); g.arc(-4.4, hy + 1.6, 1.4, 0, TAU); g.arc(4.4, hy + 1.6, 1.4, 0, TAU); g.fill(); }
+  } else if (side) {
+    const ex = hx + 3.3;
+    if (kind === 'ninja') { g.fillStyle = '#f0d2b2'; g.beginPath(); g.roundRect(hx + 0.6, hy - 2, 6.2, 3.4, 1.7); g.fill(); eye(g, ex + 0.3, hy - 0.3, 1.5, 1.1, '#101524'); }
+    else if (kind === 'robot') { g.fillStyle = '#101a30'; g.beginPath(); g.roundRect(hx + 0.4, hy - 2.4, 6.2, 4.6, 2.2); g.fill(); g.fillStyle = main; g.beginPath(); g.arc(ex + 0.6, hy - 0.1, 1.2, 0, TAU); g.fill(); }
+    else if (kind === 'astro') { g.fillStyle = 'rgba(40,70,130,0.55)'; g.beginPath(); g.ellipse(hx + 2.4, hy + 0.2, 3.9, 4.4, 0, 0, TAU); g.fill(); eye(g, ex, hy, 1.2, 1.6); }
+    else { eye(g, ex, hy - 0.4, 1.5, 2, kind === 'zombie' ? '#d62828' : '#151a28'); g.fillStyle = darker(headCol, 0.12); g.beginPath(); g.arc(hx + hr - 0.3, hy + 1.3, 1.4, 0, TAU); g.fill();       // nose
+      g.strokeStyle = '#7a2e22'; g.lineWidth = 1; g.beginPath(); g.moveTo(ex - 0.5, hy + 3.2); g.lineTo(ex + 1.6, hy + 2.8); g.stroke(); }
+    g.fillStyle = darker(headCol, 0.1); g.beginPath(); g.ellipse(hx - 2.4, hy + 0.4, 1.5, 2, 0, 0, TAU); g.fill();                                                    // ear
+  }
+  // hair, hats and helmets (they differ most between the species)
+  if (kind === 'citizen' || kind === 'civ') {
+    const st = sp.hairStyle;
+    g.fillStyle = hair;
+    if (v === 'B') { g.beginPath(); g.arc(0, hy - 0.8, hr + 0.4, Math.PI * 0.95, Math.PI * 2.05); g.lineTo(hr + 0.4, hy + (st === 1 ? 9 : 3)); g.lineTo(-hr - 0.4, hy + (st === 1 ? 9 : 3)); g.closePath(); g.fill(); }
+    else { g.beginPath(); g.arc(hx, hy - 0.6, hr + 0.4, Math.PI * 1.02, Math.PI * 1.98); if (v === 'F') { g.lineTo(hr * 0.85, hy - 2.6); g.quadraticCurveTo(0, hy - 5.4, -hr * 0.85, hy - 2.6); } else { g.lineTo(hx + hr * 0.5, hy - 3); g.lineTo(hx - hr - 0.4, hy + (st === 1 ? 7 : 1)); } g.closePath(); g.fill(); if (st === 1) { g.fillRect(hx - hr - 0.4, hy - 1, 2.6, 9); if (v === 'F') g.fillRect(hx + hr - 2.2, hy - 1, 2.6, 9); } }
+    if (st === 2) { g.beginPath(); g.arc(hx, hy - hr - 1.8, 2.8, 0, TAU); g.fill(); }                                                                                 // bun
+    g.strokeStyle = OUT; g.lineWidth = 0.9; g.beginPath(); g.arc(hx, hy - 0.6, hr + 0.4, Math.PI * 1.02, Math.PI * 1.98); g.stroke();
+    if (kind === 'citizen' && sp.cap) { g.fillStyle = main; g.beginPath(); g.arc(hx, hy - 1, hr + 0.8, Math.PI, TAU); g.fill(); g.fillRect(hx - hr - 0.8, hy - 1.4, (hr + 0.8) * 2, 1.6); if (v !== 'B') g.fillRect(hx - 1, hy - 1.6, hr + 3, 1.6); g.strokeStyle = OUT; g.lineWidth = 0.9; g.stroke(); }
+  } else if (kind === 'ninja') {
+    g.fillStyle = darker(main, 0.2); g.beginPath(); g.arc(hx, hy - 0.5, hr + 0.4, Math.PI * 1.0, Math.PI * 2.0); g.lineTo(hx + hr + 0.4, hy - 2.4); g.lineTo(hx - hr - 0.4, hy - 2.4); g.closePath(); g.fill();
+    g.fillStyle = sp.accent; g.fillRect(hx - hr - 0.5, hy - 4.8, (hr + 0.5) * 2, 2.6);                                                                                   // headband
+    if (v === 'B' || side) { g.beginPath(); g.moveTo(hx - (side ? hr : 0), hy - 3.5); g.lineTo(hx - (side ? hr : 0) - 6.5, hy - 1); g.lineTo(hx - (side ? hr : 0) - 5, hy - 4.5); g.lineTo(hx - (side ? hr : 0) - 7.5, hy - 6.5); g.lineTo(hx - (side ? hr : 0), hy - 4.3); g.closePath(); g.fill(); g.strokeStyle = OUT; g.lineWidth = 0.8; g.stroke(); }
+    if (v === 'B') { g.fillStyle = darker(main, 0.2); g.beginPath(); g.arc(0, hy - 0.5, hr + 0.4, 0, Math.PI); g.fill(); }
+  } else if (kind === 'robot') {
+    g.fillStyle = main; g.fillRect(hx - 6.6, hy - 6, 13.2, 1.8);
+  } else if (kind === 'zombie') {
+    g.fillStyle = '#3d5a2b'; for (const [dx, w] of [[-4.4, 2.4], [-0.6, 3], [3, 2.2]]) { g.beginPath(); g.moveTo(hx + dx, hy - hr + 0.6); g.lineTo(hx + dx + w / 2, hy - hr - 2.6); g.lineTo(hx + dx + w, hy - hr + 0.6); g.fill(); }
+    if (v === 'B') { g.beginPath(); g.arc(0, hy - 0.5, hr + 0.3, Math.PI * 1.05, Math.PI * 1.95); g.fill(); }
+  } else if (kind === 'cowboy') {
+    g.fillStyle = darker(main, 0.1); g.beginPath(); g.ellipse(hx, hy - 4.2, hr + 5.2, 2.4, 0, 0, TAU); g.fill(); g.strokeStyle = OUT; g.lineWidth = 1; g.stroke();           // brim
+    g.beginPath(); g.roundRect(hx - 4.4, hy - 11.6, 8.8, 8, 3); g.fillStyle = main; g.fill(); g.stroke();
+    g.fillStyle = '#4a2f18'; g.fillRect(hx - 4.4, hy - 6, 8.8, 1.5);
+    if (v === 'F') { g.fillStyle = main; g.beginPath(); g.moveTo(-4.6, hy + 3.6); g.lineTo(4.6, hy + 3.6); g.lineTo(0, hy + 7.6); g.closePath(); g.fill(); g.strokeStyle = OUT; g.stroke(); }    // bandana
+  } else if (kind === 'astro') {
+    g.strokeStyle = 'rgba(255,255,255,0.85)'; g.lineWidth = 2.4; g.beginPath(); g.arc(hx, hy, hr + 0.8, 0, TAU); g.stroke(); g.strokeStyle = OUT; g.lineWidth = 0.9; g.beginPath(); g.arc(hx, hy, hr + 1.9, 0, TAU); g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.4)'; g.beginPath(); g.ellipse(hx - 2.4, hy - 3, 2.2, 1.1, -0.6, 0, TAU); g.fill();
+    limb(g, hx + 4.8, hy - 6, hx + 6, hy - 10.5, 1.2, '#c9cfdc'); g.fillStyle = main; g.beginPath(); g.arc(hx + 6, hy - 11, 1.5, 0, TAU); g.fill();
+  } else if (kind === 'viking') {
+    g.fillStyle = '#a7aebd'; g.beginPath(); g.arc(hx, hy - 0.6, hr + 0.7, Math.PI * 1.0, Math.PI * 2.0); g.fill(); g.strokeStyle = OUT; g.lineWidth = 1; g.stroke();
+    g.fillStyle = '#6f7686'; g.fillRect(hx - hr - 0.7, hy - 3.6, (hr + 0.7) * 2, 1.8);
+    g.fillStyle = '#f1ead7'; for (const sx of [-1, 1]) { g.beginPath(); g.moveTo(hx + sx * (hr + 0.5), hy - 3.4); g.quadraticCurveTo(hx + sx * (hr + 6.5), hy - 4, hx + sx * (hr + 4.8), hy - 11.5); g.quadraticCurveTo(hx + sx * (hr + 2.8), hy - 6.6, hx + sx * (hr - 1.4), hy - 5.6); g.closePath(); g.fill(); g.strokeStyle = OUT; g.lineWidth = 0.9; g.stroke(); }
+    if (v !== 'B') { g.fillStyle = sp.hair; g.beginPath(); g.moveTo(hx - 4.8, hy + 1.6); g.quadraticCurveTo(hx, hy + 11, hx + 4.8, hy + 1.6); g.quadraticCurveTo(hx, hy + 3.6, hx - 4.8, hy + 1.6); g.fill(); g.strokeStyle = OUT; g.lineWidth = 0.9; g.stroke(); }
+  }
+  g.restore();                                                                                                   // end of bob
+  if (side) {                                                                                                    // nothing: the near leg was drawn above
+  }
+  // leader: golden crown + a cape in the crowd colour
+  if (sp.leader) {
+    g.save(); g.translate(0, bob);
+    if (v === 'B') { g.fillStyle = main; g.beginPath(); g.moveTo(-6.5, -16.5); g.lineTo(6.5, -16.5); g.lineTo(8, -4); g.lineTo(-8, -4); g.closePath(); g.fill(); g.fillStyle = 'rgba(0,0,0,0.2)'; g.fill(); g.strokeStyle = OUT; g.lineWidth = 1.1; g.stroke(); }
+    const cy = hy - hr - (kind === 'cowboy' ? 8.5 : kind === 'viking' ? 8 : kind === 'robot' ? 7 : 0.6);
+    g.beginPath(); g.moveTo(hx - 5.6, cy); g.lineTo(hx - 6.4, cy - 6.4); g.lineTo(hx - 3, cy - 3.6); g.lineTo(hx, cy - 8); g.lineTo(hx + 3, cy - 3.6); g.lineTo(hx + 6.4, cy - 6.4); g.lineTo(hx + 5.6, cy); g.closePath();
+    const gr = g.createLinearGradient(hx - 6, 0, hx + 6, 0); gr.addColorStop(0, '#fff3a8'); gr.addColorStop(0.5, '#ffd23f'); gr.addColorStop(1, '#c58a12');
+    g.fillStyle = gr; g.fill(); g.strokeStyle = '#7a4d08'; g.lineWidth = 1.1; g.stroke();
+    g.fillStyle = '#ff4d6d'; g.beginPath(); g.arc(hx, cy - 3, 1.2, 0, TAU); g.fill();
+    g.restore();
+  }
+  g.restore();
+}
+
+/* A "sprite" = one look (kind + colour + variant) with lazily painted frames. */
+const VIEW_IDX = { B: 0, F: 1, L: 2, R: 3 }, VIEW_NAMES = ['B', 'F', 'L', 'R'];
+function makeSprite(spec) {
+  const sc = (spec.leader ? 1.5 : 1) * UNIT_SCALE, w = Math.ceil(46 * sc), h = Math.ceil(54 * sc);
+  return { spec, sc, w, h, ox: w / 2, oy: h - 9 * sc, frames: [[], [], [], []] };
+}
+let _sfBudget = 12;
+function spriteFrame(s, vi, f) {                       // f = 0..WALK_FRAMES-1 (walking), or -1 for the standing pose
+  const slot = f < 0 ? WALK_FRAMES : f;
+  let cv = s.frames[vi][slot]; if (cv) return cv;
+  if (_sfBudget-- <= 0) return null;                    // paint a few new frames per drawn frame, the rest next frame
+  cv = document.createElement('canvas'); cv.width = Math.ceil(s.w * SS); cv.height = Math.ceil(s.h * SS);
+  const g = cv.getContext('2d'); g.scale(SS, SS); g.translate(s.w / 2, s.h - 9 * s.sc); g.scale(s.sc, s.sc);
+  s.spec.moving = f >= 0;
+  drawCharacter(g, s.spec, VIEW_NAMES[vi], f < 0 ? 0 : (f / WALK_FRAMES) * TAU);
+  return (s.frames[vi][slot] = cv);
+}
+/* Build the look for a crowd (variant = which of its few skin/hair combinations) or for a civilian. */
+function lookSprite(kind, color, leader, variant) {
+  const key = kind + '|' + color + '|' + (leader ? 'L' : 'U') + '|' + variant;
   let s = spriteCache.get(key); if (s) return s;
-  const sc = (leader ? 1.5 : 1) * UNIT_SCALE, w = Math.ceil(38 * sc), h = Math.ceil(46 * sc), frames = [[], []];
-  for (let d = 0; d < 2; d++) for (let k = 0; k < 4; k++) {
-    const cv = document.createElement('canvas'); cv.width = w * SS; cv.height = h * SS;
-    const g = cv.getContext('2d'); g.scale(SS, SS); g.translate(w / 2, h - 10 * sc); g.scale(sc, sc);
-    drawPerson(g, color, leader, k, d ? 1 : -1);
-    frames[d].push(cv);
-  }
-  s = { frames, w, h, ox: w / 2, oy: h - 10 * sc };
-  spriteCache.set(key, s); return s;
+  const v = variant | 0, spec = { kind, color, leader, ring: kind !== 'civ', moving: true,
+    skin: SKIN_TONES[(v * 2 + (kind === 'citizen' ? 1 : 0)) % SKIN_TONES.length], hair: HAIR_COLS[(v * 3 + 1) % HAIR_COLS.length], hairStyle: v % 3,
+    accent: kind === 'ninja' ? '#f4f1ea' : lighter(color, 0.5), cap: kind === 'citizen' && v % 2 === 1 };
+  if (kind === 'civ') { spec.pants = CIV_PANTS[v % CIV_PANTS.length]; spec.sleeve = darker(color, 0.12); spec.skin = SKIN_TONES[(v * 3) % SKIN_TONES.length]; spec.hair = HAIR_COLS[(v * 5 + 2) % HAIR_COLS.length]; spec.hairStyle = (v >> 1) % 3; }
+  s = makeSprite(spec); spriteCache.set(key, s); return s;
 }
-const neutralSprites = CONFIG.civilians.colors.map((c) => getSprite(c, false));
+const CIV_VARIANTS = 8;
+const neutralSprites = Array.from({ length: CIV_VARIANTS }, (_, i) => lookSprite('civ', CIV_CLOTHES[i % CIV_CLOTHES.length], false, i));
+/* Sprites of a crowd: leader + two variants of its ordinary members. */
+function crowdSprite(c, leader, shade) { return leader ? (c.sprL || (c.sprL = lookSprite(c.kind, c.color, true, 0))) : ((shade & 1) ? (c.spr1 || (c.spr1 = lookSprite(c.kind, c.color, false, 1))) : (c.spr0 || (c.spr0 = lookSprite(c.kind, c.color, false, 0)))); }
+
 
 /* City blocks: four painted variants (park, plaza, pitch, market), cached as images. */
 const blockSprites = [];
@@ -972,7 +1165,7 @@ buildBlockSprites();
 
 /* 3D-style towers: roof on top, front wall with windows below it. Drawn depth-sorted with the people. */
 const buildingSprites = [];
-const BUILD_H = [110, 150, 92, 130];
+const BUILD_H = [84, 112, 70, 98];
 function buildBuildingSprites() {
   const B = CONFIG.world.blockSize - 2 * CONFIG.world.buildingInset, K = 2;
   const pal = [{ wall: '#3b6ea5', roof: '#6b9bd2', win: '#cfe9ff' }, { wall: '#a5473b', roof: '#cf7466', win: '#ffe7a8' },
@@ -1041,18 +1234,20 @@ function drawJoystick() {
    k for a world point south(+)/north(-) of the camera focus:  k = Dp / (Dp - dy)
    --------------------------------------------------------------------- */
 const BPAL = [{ wall: '#3b6ea5', roof: '#6b9bd2' }, { wall: '#a5473b', roof: '#cf7466' }, { wall: '#b9a577', roof: '#e3d3a9' }, { wall: '#2f8f8a', roof: '#5cc0ba' }];
-const FOG = '#1a2c48';
+const HORIZON = '#5b7db8';                                // warm-ish glow right at the horizon
+const FOG = '#2a4470';                                   // the haze colour the distance fades into (also the horizon colour)
 const _pp = { k: 0, s: 0, x: 0, y: 0 };
 
 /* Recomputes the projection constants. Dp scales with 1/zoom so zooming out also lets you see further. */
 function updatePerspective() {
   const C = CONFIG.camera;
   cam.Wc = window.innerWidth; cam.Hc = window.innerHeight;
-  cam.yh = cam.Hc * C.horizon; cam.yf = cam.Hc * C.playerRow;
+  const P = cam.Hc / cam.Wc > 1.25 ? C.portrait : C;           // tall phone screens: horizon near the top, less empty fog
+  cam.yh = cam.Hc * P.horizon; cam.yf = cam.Hc * P.playerRow; cam.kS = P.kFogStart; cam.kE = P.kFogEnd;
   cam.Dp = (cam.yf - cam.yh) / (C.tilt * cam.zoom);
-  cam.dyN = cam.Dp * (1 / C.kFogEnd - 1) + 100;                 // how far north anything can matter
+  cam.dyN = cam.Dp * (1 / cam.kE - 1) + 100;                   // how far north anything can matter
   const kB = (cam.Hc - cam.yh) / (cam.yf - cam.yh);
-  cam.dyS = cam.Dp - cam.Dp / kB + 60;                          // how far south is still on screen
+  cam.dyS = cam.Dp - cam.Dp / kB + 60;                         // how far south is still on screen
 }
 /* World point -> screen (css px). Returns false when the point is behind the camera. */
 function proj(wx, wy, o) {
@@ -1065,11 +1260,12 @@ function unproj(sx, sy) {
   const k = Math.max(0.04, (sy - cam.yh) / (cam.yf - cam.yh));
   return { x: cam.x + (sx - cam.Wc / 2) / (cam.zoom * k), y: cam.y + cam.Dp - cam.Dp / k };
 }
-const fogAlpha = (k) => { const C = CONFIG.camera; return k >= C.kFogStart ? 1 : k <= C.kFogEnd ? 0 : (k - C.kFogEnd) / (C.kFogStart - C.kFogEnd); };
+const fogAlpha = (k) => (k >= cam.kS ? 1 : k <= cam.kE ? 0 : (k - cam.kE) / (cam.kS - cam.kE));
 
 /* THE COAST: the city is an island. Beyond the seawall there is a sand beach, shallow turquoise water that fades to deep blue,
    piers, and animated life (sparkles, foam waves, buoys, sailing boats). The still part is painted once into the ground texture. */
 const MG = 600;                          // how much water is painted around the island (world units)
+let groundMips = [];
 let groundCv = null; const GS = input.touch ? 0.45 : 0.55;           // smaller map texture on phones (less memory, faster upload)
 const mixHex = (a, b, t) => {
   const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16), ch = (sh) => Math.round(((pa >> sh) & 255) * (1 - t) + ((pb >> sh) & 255) * t);
@@ -1138,7 +1334,13 @@ function buildGround() {
   };
   pier(WORLD * 0.3, WORLD + 36, 70, 300, true);
   pier(WORLD + 36, WORLD * 0.62, 280, 70, false);
-  groundCv = cv;
+  groundCv = cv; groundMips = [cv];
+  let prev = cv;                                                   // each level is half the size of the last, filtered
+  for (let l = 1; l <= 2; l++) {
+    const m = document.createElement('canvas'); m.width = Math.ceil(prev.width / 2); m.height = Math.ceil(prev.height / 2);
+    const mg = m.getContext('2d'); mg.imageSmoothingEnabled = true; mg.imageSmoothingQuality = 'high'; mg.drawImage(prev, 0, 0, m.width, m.height);
+    groundMips.push(m); prev = m;
+  }
 }
 buildGround();
 
@@ -1217,31 +1419,6 @@ function drawWater() {
   }
   for (let i = 0; i < buoys.length; i++) drawBuoy(buoys[i]);
   for (let i = 0; i < boats.length; i++) drawBoat(boats[i]);
-}
-
-function drawGround() {
-  const C = CONFIG.camera, Wc = cam.Wc, Hc = cam.Hc, yh = cam.yh, yf = cam.yf, Dp = cam.Dp, S = GS;
-  const sky = ctx.createLinearGradient(0, 0, 0, yh + 2); sky.addColorStop(0, '#05080e'); sky.addColorStop(1, FOG);
-  ctx.fillStyle = sky; ctx.fillRect(0, 0, Wc, yh + 2);
-  ctx.fillStyle = '#10345c'; ctx.fillRect(0, yh, Wc, Hc - yh);
-  const yFarRow = yh + (yf - yh) * C.kFogEnd, rowsMul = QUALITY[qLevel].rows;
-  let y = Math.floor(yFarRow);                                             // rows above this are completely hidden by fog
-  while (y < Hc) {                                                         // thin strips; far rows are fogged so they can be coarser
-    const k = (y - yh) / (yf - yh), step = Math.round((k < 0.5 ? 4 : k < 0.8 ? 3 : 2) * rowsMul);
-    const k2 = (y + step - yh) / (yf - yh);
-    const wy = cam.y + Dp - Dp / k, wy2 = cam.y + Dp - Dp / k2;
-    if (wy2 >= -MG && wy <= WORLD + MG) {
-      const halfW = (Wc / 2) / (cam.zoom * k);
-      ctx.drawImage(groundCv, (cam.x - halfW + MG - cam.shx / (cam.zoom * k)) * S, (wy + MG) * S, 2 * halfW * S, Math.max(0.5, (wy2 - wy) * S), 0, y + cam.shy, Wc, step);
-    }
-    y += step;
-  }
-  // distance fog: the world fades into the horizon so you never see where it ends
-  const yNear = yh + (yf - yh) * C.kFogStart, yFar = yh + (yf - yh) * C.kFogEnd;
-  const fog = ctx.createLinearGradient(0, yh, 0, yNear);
-  fog.addColorStop(0, FOG); fog.addColorStop(Math.max(0.001, (yFar - yh) / (yNear - yh)), FOG);
-  fog.addColorStop(1, 'rgba(26,44,72,0)');
-  ctx.fillStyle = fog; ctx.fillRect(0, yh, Wc, yNear - yh);
 }
 
 /* 3D STREET FURNITURE: trees, football goals and market stalls stand up from the ground, and sidewalks have a raised curb. */
@@ -1331,7 +1508,7 @@ function drawStall(p) {
   ctx.globalAlpha = 1;
 }
 
-function drawProp(p) { if (p.type === 'tree') drawTree(p); else if (p.type === 'goal') drawGoal(p); else drawStall(p); }
+function drawProp(p) { if (p.type === 'tree') drawTree(p); else if (p.type === 'goal') drawGoal(p); else if (p.type === 'lamp') drawLamp(p); else drawStall(p); }
 
 /* Raised sidewalks: each walkable block gets a visible curb face so the streets look sunken between them. */
 function drawCurbs() {
@@ -1355,6 +1532,56 @@ function drawCurbs() {
     ctx.fillStyle = gr; ctx.fillRect(xlf, yGf, xrf - xlf, H * sf);              // front face
     ctx.globalAlpha = 1;
   }
+}
+
+/* THE SKY: a dusk gradient, twinkling stars, a moon, drifting clouds and a far skyline that slides slowly as you move. */
+const stars = [], clouds = [], skyline = [];
+for (let i = 0; i < 90; i++) stars.push({ x: Math.random(), y: Math.random() * 0.8, r: Math.random() * 1.1 + 0.3, p: Math.random() * TAU });
+for (let i = 0; i < 6; i++) clouds.push({ x: Math.random(), y: 0.35 + Math.random() * 0.45, w: 90 + Math.random() * 120, sp: 2 + Math.random() * 5 });
+let skylineW = 0;
+for (let i = 0; i < 90; i++) { const w = 16 + Math.random() * 38; skyline.push({ x: skylineW, w, h: 8 + Math.random() * 30, lit: Math.random() < 0.5 }); skylineW += w + 2; }
+function drawSky() {
+  const Wc = cam.Wc, yh = cam.yh, t = game.time; if (yh < 6) return;
+  const sky = ctx.createLinearGradient(0, 0, 0, yh + 2); sky.addColorStop(0, '#070c22'); sky.addColorStop(0.5, '#1b3260'); sky.addColorStop(1, HORIZON);
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, Wc, yh + 2);
+  ctx.fillStyle = '#fff';
+  for (let i = 0; i < stars.length; i++) { const s = stars[i]; ctx.globalAlpha = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 1.4 + s.p)); ctx.fillRect(s.x * Wc, s.y * yh * 0.85, s.r, s.r); }
+  const mx = Wc * 0.8, my = yh * 0.4, mr = Math.min(16, yh * 0.13);
+  const glow = ctx.createRadialGradient(mx, my, mr * 0.5, mx, my, mr * 5); glow.addColorStop(0, 'rgba(200,220,255,0.5)'); glow.addColorStop(1, 'rgba(200,220,255,0)');
+  ctx.globalAlpha = 1; ctx.fillStyle = glow; ctx.fillRect(mx - mr * 5, my - mr * 5, mr * 10, mr * 10);
+  ctx.fillStyle = '#eef4ff'; ctx.beginPath(); ctx.arc(mx, my, mr, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(190,210,245,0.13)';                                                   // slow clouds
+  for (let i = 0; i < clouds.length; i++) { const c = clouds[i], x = ((c.x * Wc + t * c.sp) % (Wc + 300)) - 150, y = c.y * yh; ctx.beginPath(); ctx.ellipse(x, y, c.w, 7, 0, 0, TAU); ctx.ellipse(x - c.w * 0.4, y + 3, c.w * 0.6, 6, 0, 0, TAU); ctx.ellipse(x + c.w * 0.45, y + 2, c.w * 0.55, 5, 0, 0, TAU); ctx.fill(); }
+  const ox = -((cam.x * 0.04) % skylineW), sc = Math.min(1, yh / 90) + 0.35;                    // far skyline, sliding with the camera
+  ctx.fillStyle = mixC(HORIZON, '#050a18', 0.6);
+  for (let rep = 0; rep < 3; rep++) for (let i = 0; i < skyline.length; i++) { const b = skyline[i], x = ox + b.x + rep * skylineW; if (x > Wc) break; if (x + b.w < 0) continue; ctx.fillRect(x, yh - b.h * sc, b.w, b.h * sc + 1); }
+  ctx.fillStyle = 'rgba(255,230,160,0.45)';
+  for (let rep = 0; rep < 3; rep++) for (let i = 0; i < skyline.length; i += 2) { const b = skyline[i]; if (!b.lit) continue; const x = ox + b.x + rep * skylineW; if (x > Wc) break; if (x + b.w < 0) continue; ctx.fillRect(x + 4, yh - b.h * sc + 4, 2, 2); ctx.fillRect(x + b.w - 7, yh - b.h * sc + 9, 2, 2); }
+}
+function drawGround() {
+  const Wc = cam.Wc, Hc = cam.Hc, yh = cam.yh, yf = cam.yf, Dp = cam.Dp, S = GS;
+  drawSky();
+  ctx.fillStyle = '#10345c'; ctx.fillRect(0, yh, Wc, Hc - yh);
+  const yFarRow = yh + (yf - yh) * cam.kE, rowsMul = QUALITY[qLevel].rows, top = groundMips.length - 1;
+  let y = Math.floor(yFarRow);                                             // rows above this are completely hidden by fog
+  while (y < Hc) {                                                         // thin strips; far rows are fogged so they can be coarser
+    const k = (y - yh) / (yf - yh), step = Math.round((k < 0.5 ? 4 : k < 0.8 ? 3 : 2) * rowsMul);
+    const k2 = (y + step - yh) / (yf - yh);
+    const wy = cam.y + Dp - Dp / k, wy2 = cam.y + Dp - Dp / k2;
+    if (wy2 >= -MG && wy <= WORLD + MG) {
+      const halfW = (Wc / 2) / (cam.zoom * k), vf = Math.max(0.5, (wy2 - wy) * S) / step, hf = S / (cam.zoom * k);
+      const lvl = Math.min(top, Math.max(0, Math.floor(Math.log2(Math.max(1, vf, hf)))));   // pick the pre-filtered texture that matches how far this row is minified
+      const sl = S / (1 << lvl);
+      ctx.drawImage(groundMips[lvl], (cam.x - halfW + MG - cam.shx / (cam.zoom * k)) * sl, (wy + MG) * sl, 2 * halfW * sl, Math.max(0.5, (wy2 - wy) * sl), 0, y + cam.shy, Wc, step);
+    }
+    y += step;
+  }
+  // distance fog: the world fades into the haze so you never see where it ends
+  const yNear = yh + (yf - yh) * cam.kS, yFar = yh + (yf - yh) * cam.kE, fc = toRGB(FOG);
+  const fog = ctx.createLinearGradient(0, yh, 0, yNear);
+  fog.addColorStop(0, HORIZON); fog.addColorStop(Math.max(0.01, (yFar - yh) / (yNear - yh)), FOG);
+  fog.addColorStop(1, 'rgba(' + fc[0] + ',' + fc[1] + ',' + fc[2] + ',0)');
+  ctx.fillStyle = fog; ctx.fillRect(0, yh, Wc, yNear - yh);
 }
 
 /* A building as a 3D box: front wall (textured), a visible side wall, and a roof that shrinks with distance. */
@@ -1395,7 +1622,7 @@ function drawBuilding(gx, gy, kind) {
   const l = gx * BSTEP + h + I, t = gy * BSTEP + h + I, r = l + S - 2 * I, b = t + S - 2 * I;
   if (b - cam.y > cam.Dp - 90) return;                                      // too close / behind the camera
   const kf = cam.Dp / (cam.Dp - (b - cam.y)), kb = cam.Dp / (cam.Dp - (t - cam.y));
-  const fa = fogAlpha(kf); if (fa <= 0.02) return;
+  const fa = fogAlpha(kf) * (kf > 1.05 ? clamp(1 - (kf - 1.05) / 0.3, 0.1, 1) : 1); if (fa <= 0.02) return;   // very close to the camera: fade out instead of ballooning
   const sf = cam.zoom * kf, sb = cam.zoom * kb, cx = cam.Wc / 2 + cam.shx, span = cam.yf - cam.yh;
   const yGf = cam.yh + span * kf + cam.shy, yGb = cam.yh + span * kb + cam.shy;
   const xlf = cx + (l - cam.x) * sf, xrf = cx + (r - cam.x) * sf, xlb = cx + (l - cam.x) * sb, xrb = cx + (r - cam.x) * sb;
@@ -1424,6 +1651,49 @@ function drawBuilding(gx, gy, kind) {
 }
 
 const tagWidth = new Map();            // measureText is slow: remember label widths
+/* STREET LAMPS at every junction corner. */
+(function addLamps() {
+  const o = CONFIG.world.road / 2 + 6;
+  for (let i = 1; i < BN; i++) for (let j = 1; j < BN; j++) for (const [dx, dy] of [[-o, -o], [o, -o], [-o, o], [o, o]]) props.push({ type: 'lamp', x: i * BSTEP + dx, y: j * BSTEP + dy });
+})();
+let _glow = null;
+function getGlow() {
+  if (_glow) return _glow;
+  const cv = document.createElement('canvas'); cv.width = cv.height = 96; const g = cv.getContext('2d');
+  const gr = g.createRadialGradient(48, 48, 2, 48, 48, 48); gr.addColorStop(0, 'rgba(255,232,160,1)'); gr.addColorStop(0.35, 'rgba(255,214,120,0.45)'); gr.addColorStop(1, 'rgba(255,200,100,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 96, 96); return (_glow = cv);
+}
+function drawLamp(p) {
+  if (!proj(p.x, p.y, _pp)) return;
+  const fa = fogAlpha(_pp.k); if (fa <= 0.05) return;
+  const s = _pp.s, x = _pp.x, by = _pp.y; if (x < -50 || x > cam.Wc + 50) return;
+  ctx.globalAlpha = fa;
+  ctx.fillStyle = '#5b6478'; ctx.fillRect(x - 3 * s, by - 3 * s, 6 * s, 3 * s);                       // base
+  ctx.fillStyle = '#a3acbf'; ctx.fillRect(x - 1.3 * s, by - 40 * s, 2.6 * s, 38 * s);                  // pole
+  ctx.fillStyle = '#7e889c'; ctx.fillRect(x - 5 * s, by - 43.5 * s, 10 * s, 4 * s);                     // lamp head
+  ctx.fillStyle = '#ffeab0'; ctx.beginPath(); ctx.ellipse(x, by - 39.2 * s, 4.4 * s, 2 * s, 0, 0, TAU); ctx.fill();
+  if (qLevel < 2 && _pp.k > 0.3) {                                                                    // glow in the air (+ a pool of light on the road for the nearer lamps)
+    const r = 40 * s;
+    ctx.globalAlpha = 0.5 * fa; ctx.drawImage(getGlow(), x - r, by - 39 * s - r, 2 * r, 2 * r);
+    if (qLevel < 1 && _pp.k > 0.55) { const rw = r * 1.5, rh = rw * CONFIG.camera.tilt * _pp.k; ctx.globalAlpha = 0.2 * fa; ctx.drawImage(getGlow(), x - rw, by - rh, 2 * rw, 2 * rh); }
+  }
+  ctx.globalAlpha = 1;
+}
+const _sh = new Float64Array(12);
+/* Soft shadows on the ground, cast toward the bottom-right (the light is top-left). Drawn before the people so they stand on top. */
+function drawShadows() {
+  const { road, blockSize: S, buildingInset: I } = CONFIG.world;
+  ctx.fillStyle = 'rgba(4,8,22,0.36)';
+  for (let n = 0; n < bldItems.length; n++) {
+    const q = bldItems[n]; if (!inView(q.cx, q.cy, S + 160)) continue;
+    const l = q.gx * BSTEP + road / 2 + I, t = q.gy * BSTEP + road / 2 + I, r = l + S - 2 * I, b = t + S - 2 * I, H = BUILD_H[q.kind], dx = H * 0.42, dy = H * 0.26;
+    _sh[0] = l; _sh[1] = t; _sh[2] = r; _sh[3] = t; _sh[4] = r + dx; _sh[5] = t + dy; _sh[6] = r + dx; _sh[7] = b + dy; _sh[8] = l + dx; _sh[9] = b + dy; _sh[10] = l; _sh[11] = b;
+    ctx.beginPath(); let ok = true, fa = 1;
+    for (let i = 0; i < 12; i += 2) { if (!proj(_sh[i], _sh[i + 1], _pp)) { ok = false; break; } if (i === 0) { fa = fogAlpha(_pp.k); ctx.moveTo(_pp.x, _pp.y); } else ctx.lineTo(_pp.x, _pp.y); }
+    if (ok && fa > 0.02) { ctx.globalAlpha = fa; ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+}
 const drawList = [];
 /* One reusable draw-list entry per building and prop, so nothing is allocated per frame. */
 const bldItems = [];
@@ -1436,7 +1706,8 @@ const bldItems = [];
   for (let i = 0; i < props.length; i++) props[i].prop = props[i];
 })();
 function render() {
-  if (!(window.innerWidth > 20 && window.innerHeight > 20)) return;     // hidden / minimised window: nothing to draw
+  if (!(window.innerWidth > 20 && window.innerHeight > 20)) return;
+  _sfBudget = input.touch ? 8 : 14;     // hidden / minimised window: nothing to draw
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   cam.shx = game.shake ? rnd(-game.shake, game.shake) : 0; cam.shy = game.shake ? rnd(-game.shake, game.shake) : 0;
   const Wc = cam.Wc, Hc = cam.Hc, tilt = CONFIG.camera.tilt;
@@ -1444,6 +1715,7 @@ function render() {
   drawGround();
   drawWater();
   drawCurbs();
+  drawShadows();
 
   // ground splats
   for (let i = 0; i < decals.length; i++) {
@@ -1490,18 +1762,18 @@ function render() {
     if (!proj(u.x, u.y, _pp)) continue;
     const fa = fogAlpha(_pp.k); if (fa <= 0.02) continue;
     if (!c && _pp.k < 0.42 && qLevel >= 2) continue;               // on slower phones skip tiny far-away civilians
-    const s = !c ? neutralSprites[u.shade] : u.isLeader ? (c.sprL || (c.sprL = getSprite(c.color, true))) : (c.spr || (c.spr = getSprite(c.color, false)));
+    const s = !c ? neutralSprites[u.shade] : crowdSprite(c, u.isLeader, u.shade);
     const sp2 = u.vx * u.vx + u.vy * u.vy, moving = sp2 > 400;
-    if (u.vx > 4) u.face = 1; else if (u.vx < -4) u.face = -1;
-    let frame = 0, bob;
-    if (moving) { const ph = game.time * (6 + Math.sqrt(sp2) * 0.035) + u.uid * 0.7; frame = Math.floor(ph) & 3; bob = -Math.abs(Math.sin(ph * Math.PI / 2)) * 3; }
-    else bob = Math.sin(game.time * 2.4 + u.uid) * 0.8;                     // idle breathing
+    if (sp2 > 16) { const ax = Math.abs(u.vx), ay = Math.abs(u.vy); u.view = ay > ax * 0.9 ? (u.vy < 0 ? 0 : 1) : (u.vx < 0 ? 2 : 3); }   // back / front / left / right
+    let frame = -1, bob = 0;
+    if (moving) frame = Math.floor(game.time * (8 + Math.sqrt(sp2) * 0.03) + u.uid * 0.7) % WALK_FRAMES;
+    else bob = Math.sin(game.time * 2.4 + u.uid) * 0.8;                       // idle breathing
     const pt = game.time - u.popT, pop = pt >= 0 && pt < 0.3 ? 1 + 0.5 * Math.sin(pt / 0.3 * Math.PI) : 1;
     const m = pop * (u.isLeader ? 1 : u.r / CONFIG.units.radius) * _pp.s;   // sprite px per sprite unit at this depth
     const x = _pp.x - s.ox * m, y = _pp.y + (5 - s.oy) * m + bob * _pp.s;
     if (x > Wc || x + s.w * m < 0 || y > Hc) continue;
     if (fa < 1) ctx.globalAlpha = fa;
-    ctx.drawImage(s.frames[u.face > 0 ? 1 : 0][frame], x, y, s.w * m, s.h * m);
+    const img = spriteFrame(s, u.view, frame); if (img) ctx.drawImage(img, x, y, s.w * m, s.h * m);
     if (fa < 1) ctx.globalAlpha = 1;
   }
 
@@ -1523,7 +1795,7 @@ function render() {
     const fs = Math.round(clamp(13 * (0.55 + 0.45 * _pp.k), 9, 15)), label = c.name + '  ' + crowdSize(c);
     ctx.font = '800 ' + fs + 'px "Segoe UI", system-ui, sans-serif';
     const tk = fs + label; let tm = tagWidth.get(tk); if (tm === undefined) { tm = ctx.measureText(label).width; if (tagWidth.size > 300) tagWidth.clear(); tagWidth.set(tk, tm); }
-    const tw = tm + fs, th = fs + 6, sc = c.sprL || getSprite(c.color, true);
+    const tw = tm + fs, th = fs + 6, sc = crowdSprite(c, true, 0);
     const ty = _pp.y + (5 - sc.oy) * _pp.s - th * 0.7;
     ctx.globalAlpha = fa; ctx.fillStyle = 'rgba(10,14,22,0.72)'; ctx.beginPath(); ctx.roundRect(_pp.x - tw / 2, ty - th / 2, tw, th, th / 2); ctx.fill();
     ctx.strokeStyle = c.color; ctx.lineWidth = 2; ctx.stroke();
@@ -1584,6 +1856,8 @@ function resize() {
   canvas.width = W; canvas.height = H;
   if (!input.joyActive) { joystick.baseX = 90; joystick.baseY = window.innerHeight - 110; }
   boostBtn.style.display = input.touch ? 'flex' : 'none';
+  document.getElementById('muteBtn').textContent = 'Sound: ' + (muted ? 'off' : 'on') + KB('M');
+  if (net.mode === 'solo') document.getElementById('restartBtn').textContent = 'Restart' + KB('R');
   document.body.classList.toggle('touch', input.touch);
 }
 window.addEventListener('resize', resize);
@@ -1667,7 +1941,7 @@ function startGame() {
   crowds = []; game.time = 0; game.timeLeft = CONFIG.round.seconds; game.shake = 0; game.peak = 0; shownCount = -1;
 
   const P = CONFIG.player;
-  player = makeCrowd(save.name || P.name, skinColor(), WORLD / 2 + rnd(-200, 200), WORLD / 2 + rnd(-200, 200), true, P.startFollowers + 2 * upLevel('head'));
+  player = makeCrowd(save.name || P.name, skinColor(), WORLD / 2 + rnd(-200, 200), WORLD / 2 + rnd(-200, 200), true, P.startFollowers + 2 * upLevel('head'), { kind: skinKind() });
   // bots: spread out on a jittered ring so nobody spawns on top of the player
   const hues = shuffle(CONFIG.botHues.slice()), names = shuffle(CONFIG.names.slice());
   for (let i = 0; i < CONFIG.bots.count; i++) {
@@ -1765,7 +2039,7 @@ function render0() { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = CONFIG.
 const skinSw = document.getElementById('skinSw'), skinName = document.getElementById('skinName'), coinChip = document.getElementById('coinChip');
 function updateSkinUI() {
   const sk = CONFIG.skins[save.skin] && skinOwned(save.skin) ? CONFIG.skins[save.skin] : CONFIG.skins[0];
-  skinSw.style.background = sk.color; skinName.textContent = sk.name;
+  skinSw.style.background = sk.color; skinName.textContent = sk.name + ' ' + KIND_LABEL[sk.kind];
   coinChip.textContent = 'Coins: ' + save.coins;
   const chips = document.getElementById('statChips');
   if (chips) chips.innerHTML = '<span class="chip2">Best <b>' + save.best + '</b></span><span class="chip2">Wins <b>' + save.wins + '</b></span><span class="chip2 coin">Coins <b>' + save.coins + '</b></span>';
@@ -1785,7 +2059,7 @@ function renderShop() {
   let h = '<h3>Skins</h3>';
   CONFIG.skins.forEach((sk, i) => {
     const owned = skinOwned(i), eq = owned && save.skin === i;
-    h += '<div class="item"><span class="sw" style="background:' + sk.color + '"></span><span class="nm">' + sk.name + '</span>' +
+    h += '<div class="item"><span class="sw" style="background:' + sk.color + '"></span><span class="nm">' + sk.name + ' ' + KIND_LABEL[sk.kind] + '</span>' +
       (owned ? '<button class="buy" data-act="equip" data-i="' + i + '"' + (eq ? ' disabled' : '') + '>' + (eq ? 'Equipped' : 'Equip') + '</button>'
              : '<button class="buy" data-act="skin" data-i="' + i + '"' + (save.coins < sk.price ? ' disabled' : '') + '>' + sk.price + ' coins</button>') + '</div>';
   });
