@@ -1,0 +1,2 @@
+/* Public Supabase settings (the anon key is public by design; it is already shipped to every LearnOS visitor). Used only for realtime multiplayer. */
+window.CR_NET = { url: "https://ccrxggeselghnqdzyage.supabase.co", key: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNjcnhnZ2VzZWxnaG5xZHp5YWdlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUxNjA3NTUsImV4cCI6MjExMDczNjc1NX0.vDEdirNqWIMkKytAsgaF_nHJrc4Ya4caIX3LR8RNg60" };

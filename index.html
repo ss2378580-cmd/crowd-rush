@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b111b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Crowd Rush">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Crowd Rush</title>
+<style>
+  :root { --sl: env(safe-area-inset-left, 0px); --sr: env(safe-area-inset-right, 0px); --st: env(safe-area-inset-top, 0px); --sb: env(safe-area-inset-bottom, 0px); }
+  * { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0f1520; font-family: "Segoe UI", system-ui, sans-serif; color: #fff; user-select: none; -webkit-user-select: none; touch-action: none; }
+  canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  .hud { position: fixed; pointer-events: none; text-shadow: 0 2px 4px rgba(0,0,0,.6); }
+
+  /* top-left: crowd count, rank, boost */
+  #stats { top: 12px; left: 14px; }
+  #count { font-size: 56px; font-weight: 800; line-height: 1; display: inline-block; transform-origin: left bottom; }
+  #count.bounce { animation: bounce .35s ease-out; }
+  @keyframes bounce { 0% { transform: scale(1); } 35% { transform: scale(1.45); } 100% { transform: scale(1); } }
+  #countLabel { font-size: 12px; letter-spacing: 2px; opacity: .8; }
+  #rank { font-size: 16px; margin-top: 4px; font-weight: 600; }
+  #boostWrap { margin-top: 8px; width: 150px; height: 10px; background: rgba(0,0,0,.45); border-radius: 6px; overflow: hidden; border: 1px solid rgba(255,255,255,.25); }
+  #boostBar { height: 100%; width: 100%; background: linear-gradient(90deg, #ffd23f, #ff7a1a); }
+  #boostLabel { font-size: 11px; letter-spacing: 2px; opacity: .8; margin-top: 2px; }
+
+  /* top-right: leaderboard + timer */
+  #board { top: 12px; right: 14px; width: 170px; font-size: 13px; }
+  #timer { text-align: right; font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+  #board h3 { margin: 0 0 4px; font-size: 11px; letter-spacing: 2px; opacity: .75; text-align: right; }
+  #board ol { margin: 0; padding: 0; list-style: none; background: rgba(0,0,0,.35); border-radius: 8px; padding: 6px 8px; }
+  #board li { display: flex; justify-content: space-between; gap: 8px; padding: 1px 0; white-space: nowrap; }
+  #board li .nm { overflow: hidden; text-overflow: ellipsis; }
+  #board li.me { font-weight: 800; color: #ffe27a; }
+  #board li.sep { opacity: .5; justify-content: center; padding: 0; line-height: 6px; }
+
+  /* bottom-right: minimap */
+  #minimap { position: fixed; right: 14px; bottom: 14px; width: 150px; height: 150px; border-radius: 8px; border: 2px solid rgba(255,255,255,.35); background: rgba(10,16,26,.7); }
+
+  /* bottom-center: small buttons */
+  #btns { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; }
+  .btn { pointer-events: auto; background: rgba(0,0,0,.45); color: #fff; border: 1px solid rgba(255,255,255,.35); border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
+  .btn:hover { background: rgba(255,255,255,.18); }
+  #best { bottom: 14px; left: 14px; font-size: 12px; opacity: .8; display: none; }
+
+  /* mobile boost button */
+  #vignette { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,.55) 100%); }
+  #minimap { pointer-events: none; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+  #boostBtn { position: fixed; right: 30px; bottom: 190px; width: 84px; height: 84px; border-radius: 50%; background: conic-gradient(#ffb41e var(--p, 100%), rgba(0,0,0,.4) 0); box-shadow: inset 0 0 0 9px rgba(12,16,26,.88), 0 4px 14px rgba(0,0,0,.5); border: 0; text-shadow: 0 2px 3px #000; color: #fff; font-weight: 800; display: none; align-items: center; justify-content: center; font-size: 14px; }
+  #boostBtn.on { background: rgba(255,170,30,.75); }
+
+  #feed { top: 236px; left: calc(14px + var(--sl)); width: 210px; font-size: 13px; }
+  .feedItem { background: rgba(10,14,22,.6); border-left: 4px solid #fff; border-radius: 6px; padding: 4px 8px; margin-top: 4px; animation: feedIn .25s ease-out; }
+  @keyframes feedIn { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: none; } }
+  #fx { top: 170px; left: calc(14px + var(--sl)); display: flex; gap: 6px; flex-wrap: wrap; width: 220px; }
+  .chip { color: #10141f; font-weight: 800; font-size: 11px; letter-spacing: 1px; border-radius: 10px; padding: 2px 8px; text-shadow: none; }
+  #skinRow { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 0 0 14px; font-size: 14px; }
+  #skinSw { width: 26px; height: 26px; border-radius: 50%; border: 3px solid #fff; display: inline-block; }
+  #skinName { min-width: 150px; text-align: left; }
+  #coinChip { font-weight: 800; color: #ffd23f; margin: -6px 0 12px; font-size: 14px; }
+  #shopBtn { margin-left: 10px; font-size: 16px; padding: 12px 20px; }
+  #shopOverlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(8,12,20,.88); z-index: 5; }
+  #shopOverlay.hidden { display: none; }
+  #shopPanel { width: min(440px, 92vw); max-height: 88vh; overflow-y: auto; padding: 20px 22px; background: rgba(20,28,44,.97); border: 1px solid rgba(255,255,255,.2); border-radius: 16px; }
+  #shopPanel h2 { margin: 0; font-size: 28px; } #shopPanel h3 { margin: 14px 0 6px; font-size: 12px; letter-spacing: 2px; opacity: .7; }
+  #shopCoins { color: #ffd23f; font-weight: 800; margin: 2px 0 6px; }
+  .item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 15px; }
+  .item .nm { flex: 1; } .item small { opacity: .65; font-size: 12px; }
+  .item .sw { width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; }
+  .buy { background: #2f9bff; color: #fff; border: 0; border-radius: 8px; padding: 8px 12px; font-weight: 700; cursor: pointer; min-width: 92px; }
+  .buy:disabled { background: #3a4458; color: #98a2b6; cursor: default; }
+  #shopClose { margin-top: 14px; width: 100%; padding: 12px; font-size: 16px; font-weight: 700; border: 0; border-radius: 10px; background: #2c364d; color: #fff; cursor: pointer; }
+  /* multiplayer */
+  .mpOverlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(8,12,20,.9); z-index: 6; }
+  .mpOverlay.hidden, .hidden { display: none !important; }
+  .mpPanel { width: min(460px, 92vw); max-height: 90vh; overflow-y: auto; padding: 20px 22px; background: rgba(20,28,44,.98); border: 1px solid rgba(255,255,255,.2); border-radius: 16px; }
+  .mpPanel h2 { margin: 0 0 4px; font-size: 28px; } .mpPanel h3 { margin: 14px 0 6px; font-size: 12px; letter-spacing: 2px; opacity: .7; }
+  .mpPanel input { width: 100%; box-sizing: border-box; padding: 11px 12px; margin: 4px 0 8px; border-radius: 10px; border: 1px solid rgba(255,255,255,.25); background: rgba(0,0,0,.35); color: #fff; font-size: 16px; }
+  #mpCode { text-transform: uppercase; letter-spacing: 4px; text-align: center; font-weight: 800; }
+  .mpRow { display: flex; gap: 8px; } .mpRow > * { flex: 1; }
+  .big { padding: 13px; font-size: 16px; font-weight: 800; border: 0; border-radius: 12px; background: #2f9bff; color: #fff; cursor: pointer; }
+  .big.alt { background: #2c364d; } .big:disabled { opacity: .5; }
+  #mpErr { background: rgba(255,77,77,.18); border: 1px solid rgba(255,77,77,.5); border-radius: 8px; padding: 8px 10px; margin: 8px 0; font-size: 14px; }
+  #lbCode { font-size: 44px; font-weight: 900; letter-spacing: 8px; color: #ffe27a; text-align: center; margin: 2px 0; }
+  .lbRow { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid rgba(255,255,255,.08); }
+  .lbRow .dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; } .lbRow .nm { flex: 1; } .lbRow .tm { opacity: .75; font-size: 13px; }
+  .badge { background: #ffd23f; color: #10141f; border-radius: 6px; padding: 1px 6px; font-size: 11px; }
+  .tbtn { flex: 1; padding: 9px 4px; border-radius: 10px; border: 2px solid rgba(255,255,255,.3); background: rgba(0,0,0,.3); color: #fff; font-weight: 700; cursor: pointer; }
+  .tbtn.on { background: rgba(255,255,255,.22); box-shadow: 0 0 0 2px #fff inset; }
+  #lbTeams, #lbInvites { display: flex; gap: 6px; flex-wrap: wrap; } .inv { flex: 1; min-width: 80px; font-size: 12px; }
+  #lbHostBox .botrow { display: flex; align-items: center; gap: 10px; margin: 10px 0; } #lbBotsVal { font-weight: 800; min-width: 22px; text-align: center; }
+  #lbWait { text-align: center; opacity: .8; margin: 12px 0; }
+  #teams { display: flex; gap: 5px; justify-content: flex-end; flex-wrap: wrap; margin-bottom: 4px; }
+  .tchip { background: rgba(0,0,0,.55); border: 2px solid #fff; border-radius: 10px; padding: 1px 7px; font-size: 12px; }
+  #overlay.mpResult #skinRow, #overlay.mpResult #shopBtn, #overlay.mpResult #mpBtn, #overlay.mpResult #coinChip { display: none; }
+  #mpBtn { margin-left: 8px; font-size: 16px; padding: 12px 18px; }
+  /* start / end overlay */
+  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(8,12,20,.6); }
+  #overlay.hidden { display: none; }
+  #panel { text-align: center; max-width: 440px; padding: 28px 34px; background: rgba(20,28,44,.92); border: 1px solid rgba(255,255,255,.2); border-radius: 16px; }
+  #ovTitle { font-size: 44px; font-weight: 900; margin: 0 0 6px; }
+  #ovMsg { font-size: 15px; line-height: 1.5; opacity: .9; margin-bottom: 16px; white-space: pre-line; }
+  #ovBtn { font-size: 20px; font-weight: 800; padding: 12px 34px; border: 0; border-radius: 12px; background: #2f9bff; color: #fff; cursor: pointer; }
+  #ovBtn:hover { background: #55b0ff; }
+  #ovHint { font-size: 12px; opacity: .6; margin-top: 12px; }
+
+  /* safe areas (notches) */
+  #stats { top: calc(12px + var(--st)); left: calc(14px + var(--sl)); }
+  #board { top: calc(12px + var(--st)); right: calc(14px + var(--sr)); }
+  #minimap { right: calc(14px + var(--sr)); bottom: calc(14px + var(--sb)); }
+
+  /* touch devices: compact HUD, big thumb targets, no keyboard hints */
+  body.touch #minimap { width: 96px; height: 96px; }
+  body.touch #boostBtn { right: calc(22px + var(--sr)); bottom: calc(126px + var(--sb)); width: 92px; height: 92px; font-size: 15px; }
+  body.touch #count { font-size: 40px; }
+  body.touch #boostLabel { display: none; }
+  body.touch #boostWrap { width: 110px; }
+  body.touch #board { width: 130px; font-size: 11px; }
+  body.touch #timer { font-size: 16px; }
+  body.touch #btns { bottom: auto; top: calc(8px + var(--st)); left: 50%; }
+  body.touch .btn { padding: 8px 12px; font-size: 12px; background: rgba(0,0,0,.35); }
+  body.touch #ovHint { display: none; }
+  body.touch #panel { max-width: 82vw; padding: 20px 22px; }
+  body.touch #ovTitle { font-size: 34px; }
+  body.touch #ovBtn { padding: 16px 44px; font-size: 22px; }
+  @media (max-height: 460px) { body.touch #panel { padding: 12px 18px; } body.touch #ovTitle { font-size: 26px; margin: 0; } body.touch #ovMsg { font-size: 13px; margin-bottom: 8px; } }
+
+  /* ============ UI POLISH ============ */
+  :root { --glass: rgba(12,18,32,.8); --line: rgba(255,255,255,.16); --accent: #3aa0ff; --good: #38d98a; }
+  body { font-family: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+  /* hide the in-game HUD while a menu is open, so menus are clean */
+  body:has(#overlay:not(.hidden)) .hud, body:has(#overlay:not(.hidden)) #minimap, body:has(#overlay:not(.hidden)) #btns, body:has(#overlay:not(.hidden)) #boostBtn { opacity: 0; transition: opacity .2s; }
+  .hud, #minimap, #btns { transition: opacity .25s; }
+
+  /* HUD cards */
+  #stats { background: var(--glass); border: 1px solid var(--line); border-radius: 18px; padding: 10px 16px 12px; text-shadow: none; min-width: 168px; }
+  #count { background: linear-gradient(180deg, #fff 30%, #bcd9ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  #countLabel { color: #9fb4d6; opacity: 1; font-size: 11px; font-weight: 700; }
+  #rank { font-size: 15px; color: #e8f0ff; margin-top: 2px; }
+  #boostWrap { height: 12px; width: 100%; box-sizing: border-box; background: rgba(0,0,0,.5); border: 1px solid var(--line); box-shadow: inset 0 1px 3px rgba(0,0,0,.6); }
+  #boostBar { background: linear-gradient(90deg, #ffd23f, #ff8a1f); box-shadow: 0 0 10px rgba(255,170,40,.7); transition: width .12s linear; }
+  #boostLabel { color: #9fb4d6; font-weight: 700; opacity: 1; font-size: 10px; margin-top: 4px; }
+  #board { background: var(--glass); border: 1px solid var(--line); border-radius: 18px; padding: 10px 12px 12px; width: 178px; text-shadow: none; box-sizing: border-box; }
+  #timer { background: rgba(0,0,0,.4); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px; display: inline-block; float: none; font-variant-numeric: tabular-nums; font-size: 18px; letter-spacing: 1px; margin: 0 0 6px auto; }
+  #board > div:first-child { text-align: right; }
+  #board h3 { color: #9fb4d6; opacity: 1; font-size: 10px; margin-bottom: 6px; text-align: left; }
+  #board ol { background: none; padding: 0; }
+  #board li { padding: 3px 6px; border-radius: 8px; }
+  #board li.me { background: rgba(255,214,90,.16); color: #ffe27a; }
+  #minimap { border-radius: 16px; border: 2px solid rgba(255,255,255,.28); box-shadow: 0 8px 22px rgba(0,0,0,.5), inset 0 0 0 1px rgba(0,0,0,.4); background: rgba(8,14,26,.72); }
+  .btn { border-radius: 12px; background: var(--glass); border: 1px solid var(--line); font-weight: 600; transition: transform .12s, background .15s; }
+  .btn:hover { background: rgba(255,255,255,.16); transform: translateY(-1px); } .btn:active { transform: translateY(0) scale(.97); }
+  .feedItem { background: var(--glass); border: 1px solid var(--line); border-left-width: 4px; border-radius: 10px; }
+  .chip { box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+  .tchip { background: var(--glass); }
+
+  /* panels (menu, shop, lobby) */
+  #panel, #shopPanel, .mpPanel {
+    background: linear-gradient(160deg, rgba(30,42,68,.96), rgba(14,20,36,.97)); border: 1px solid var(--line); border-radius: 22px;
+    box-shadow: 0 24px 60px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.1); animation: panelIn .28s cubic-bezier(.2,.9,.3,1.2);
+  }
+  @keyframes panelIn { from { opacity: 0; transform: translateY(14px) scale(.96); } to { opacity: 1; transform: none; } }
+  #overlay { background: radial-gradient(ellipse at center, rgba(10,16,30,.55), rgba(4,8,16,.88)); }
+  #panel { max-width: 400px; width: 90vw; padding: 26px 26px 20px; box-sizing: border-box; position: relative; overflow: hidden; }
+  #panel::before { content: ""; position: absolute; top: -70px; left: 50%; width: 320px; height: 220px; transform: translateX(-50%); background: radial-gradient(closest-side, rgba(58,160,255,.38), transparent); pointer-events: none; }
+  #ovTitle { position: relative; font-size: 46px; letter-spacing: -1px; line-height: 1.05; background: linear-gradient(180deg, #fff 35%, #9ccaff); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 4px 10px rgba(0,0,0,.45)); margin-bottom: 8px; }
+  #ovMsg { position: relative; font-size: 14px; line-height: 1.55; color: #b9c8e4; opacity: 1; margin-bottom: 14px; }
+  #statChips { position: relative; display: flex; gap: 8px; justify-content: center; margin-bottom: 14px; }
+  .chip2 { background: rgba(255,255,255,.08); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; font-size: 12px; color: #b9c8e4; }
+  .chip2 b { color: #fff; font-size: 14px; margin-left: 3px; } .chip2.coin b { color: #ffd23f; }
+  #coinChip { display: none; }
+  #skinRow { position: relative; background: rgba(255,255,255,.06); border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px; margin-bottom: 16px; gap: 12px; }
+  #skinName { text-align: center; flex: 1; min-width: 0; font-weight: 700; }
+  #skinSw { box-shadow: 0 0 14px currentColor; }
+  #skinRow .btn { padding: 6px 13px; font-size: 16px; }
+  .menuBtns { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  #ovBtn { grid-column: 1 / -1; padding: 15px; font-size: 22px; letter-spacing: .5px; background: linear-gradient(180deg, #4cb4ff, #2278e8); border-radius: 15px; box-shadow: 0 8px 22px rgba(34,120,232,.5), inset 0 1px 0 rgba(255,255,255,.35); transition: transform .12s, box-shadow .15s; animation: pulse 2.4s ease-in-out infinite; }
+  #ovBtn:hover { transform: translateY(-2px); background: linear-gradient(180deg, #62c0ff, #2a85f5); }
+  @keyframes pulse { 0%,100% { box-shadow: 0 8px 22px rgba(34,120,232,.5), inset 0 1px 0 rgba(255,255,255,.35); } 50% { box-shadow: 0 8px 34px rgba(58,160,255,.85), inset 0 1px 0 rgba(255,255,255,.35); } }
+  #shopBtn, #mpBtn { margin: 0; padding: 12px; font-size: 15px; font-weight: 700; }
+  #ovHint { position: relative; margin-top: 12px; }
+  #overlay.mpResult .menuBtns { display: block; } #overlay.mpResult #statChips { display: none; }
+
+  /* shop + lobby polish */
+  #shopPanel h2, .mpPanel h2 { font-size: 26px; letter-spacing: -.5px; }
+  .item { border-radius: 12px; padding: 9px 10px; margin: 5px 0; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); }
+  .buy { background: linear-gradient(180deg, #4cb4ff, #2278e8); border-radius: 10px; box-shadow: 0 3px 10px rgba(34,120,232,.4); transition: transform .12s; }
+  .buy:not(:disabled):hover { transform: translateY(-1px); }
+  .buy:disabled { background: #35405a; box-shadow: none; }
+  #shopClose { background: rgba(255,255,255,.1); border: 1px solid var(--line); }
+  .big { border-radius: 13px; background: linear-gradient(180deg, #4cb4ff, #2278e8); box-shadow: 0 6px 16px rgba(34,120,232,.4); transition: transform .12s; }
+  .big:hover { transform: translateY(-1px); } .big.alt { background: rgba(255,255,255,.1); border: 1px solid var(--line); box-shadow: none; }
+  .mpPanel input { background: rgba(0,0,0,.4); }
+  #lbCode { background: rgba(255,226,122,.08); border: 1px dashed rgba(255,226,122,.5); border-radius: 14px; padding: 6px 0; }
+  .lbRow { border-radius: 10px; padding: 8px 10px; background: rgba(255,255,255,.05); margin: 4px 0; border-bottom: 0; }
+  .tbtn { border-radius: 12px; }
+
+  /* phones */
+  body.touch #stats { padding: 7px 11px 8px; min-width: 124px; border-radius: 14px; }
+  body.touch #board { width: 142px; padding: 7px 8px 9px; border-radius: 14px; }
+  body.touch #timer { font-size: 14px; padding: 2px 9px; }
+  body.touch #panel { padding: 20px 18px 16px; }
+  body.touch #ovTitle { font-size: 38px; }
+  @media (max-height: 460px) { body.touch #panel { padding: 12px 18px; } body.touch #ovTitle { font-size: 26px; } body.touch #skinRow, body.touch #statChips { margin-bottom: 8px; } body.touch #ovBtn { font-size: 18px; padding: 10px; } }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="vignette"></div>
+
+<div id="stats" class="hud">
+  <div id="count">4</div><div id="countLabel">CROWD</div>
+  <div id="rank">Rank #1</div>
+  <div id="boostWrap"><div id="boostBar"></div></div>
+  <div id="boostLabel">BOOST (CLICK / SPACE)</div>
+</div>
+
+<div id="board" class="hud">
+  <div id="timer">5:00</div>
+  <div id="teams"></div>
+  <h3>TOP CROWDS</h3>
+  <ol id="boardList"></ol>
+</div>
+
+<canvas id="minimap" width="300" height="300"></canvas>
+<div id="best" class="hud"></div>
+
+<div id="btns">
+  <button class="btn" id="muteBtn">Sound: on (M)</button>
+  <button class="btn" id="restartBtn">Restart (R)</button>
+</div>
+<div id="boostBtn">BOOST</div>
+
+<div id="fx" class="hud"></div>
+<div id="feed" class="hud"></div>
+
+<div id="shopOverlay" class="hidden"><div id="shopPanel"><h2>Shop</h2><div id="shopCoins"></div><div id="shopList"></div><button id="shopClose">Back</button></div></div>
+
+<div id="mpMenu" class="mpOverlay hidden"><div class="mpPanel">
+  <h2>Multiplayer</h2><div style="opacity:.75;font-size:14px">Play with friends in the same match. Make a room, send the invite, pick teams in the lobby.</div>
+  <h3>YOUR NAME</h3><input id="mpName" maxlength="14" placeholder="Your name" autocomplete="off">
+  <div id="mpErr" class="hidden"></div><div id="mpConnecting" class="hidden" style="margin:8px 0">Connecting...</div>
+  <button class="big" id="mpCreate" style="width:100%">Create a room</button>
+  <h3>OR JOIN WITH A CODE</h3>
+  <div class="mpRow"><input id="mpCode" maxlength="6" placeholder="CODE" autocomplete="off"><button class="big alt" id="mpJoin" style="flex:0 0 100px;margin:4px 0 8px">Join</button></div>
+  <button class="big alt" id="mpBack" style="width:100%;margin-top:6px">Back</button>
+</div></div>
+
+<div id="lobby" class="mpOverlay hidden"><div class="mpPanel">
+  <h2>Lobby</h2><div style="opacity:.75;font-size:14px">Room code - send it, or send the link:</div>
+  <div id="lbCode"></div>
+  <div class="mpRow" style="margin:8px 0"><button class="big alt" id="lbCopy">Copy invite link</button><button class="big alt" id="lbShare">Share</button></div>
+  <h3>PLAYERS <span id="lbCount" style="opacity:.7"></span></h3><div id="lbPlayers"></div>
+  <h3>YOUR TEAM (teammates never fight each other)</h3><div id="lbTeams"></div>
+  <h3>TEAM INVITE LINKS (friend joins already on that team)</h3><div id="lbInvites"></div>
+  <div id="lbHostBox" class="hidden"><div class="botrow"><span>Bots to fill the map</span><button class="btn" id="lbBotsMinus">-</button><span id="lbBotsVal"></span><button class="btn" id="lbBotsPlus">+</button></div>
+    <button class="big" id="lbStart" style="width:100%">Start match</button></div>
+  <div id="lbWait">Waiting for the host to start...</div>
+  <button class="big alt" id="lbLeave" style="width:100%;margin-top:8px">Leave room</button>
+</div></div>
+
+<div id="overlay">
+  <div id="panel">
+    <h1 id="ovTitle">Crowd Rush</h1>
+    <div id="ovMsg"></div>
+    <div id="statChips"></div>
+    <div id="skinRow"><button class="btn" id="skinPrev">&lt;</button><span id="skinSw"></span><span id="skinName"></span><button class="btn" id="skinNext">&gt;</button></div>
+    <div id="coinChip"></div>
+    <div class="menuBtns"><button id="ovBtn">Play</button><button class="btn" id="shopBtn">Shop</button><button class="btn" id="mpBtn">Multiplayer</button></div>
+    <div id="ovHint">Enter / Space to start</div>
+  </div>
+</div>
+
+<meta name="build" content="20261125b">
+<script>
+/* Update check: if the server has a newer build than this page, reload once so players never get stuck on an old copy. */
+(function () {
+  try {
+    var mine = document.querySelector('meta[name=build]').content;
+    fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j.v !== mine && !sessionStorage.getItem('cr-reloaded-' + j.v)) {
+        sessionStorage.setItem('cr-reloaded-' + j.v, '1');
+        if ('caches' in window) caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }).finally(function () { location.reload(); });
+        else location.reload();
+      }
+    }).catch(function () {});
+  } catch (e) {}
+})();
+</script>
+<script src="net-config.js"></script>
+<script src="game.js?v=20261125b"></script>
+<script src="net.js?v=20261125b"></script>
+</body>
+</html>
