@@ -1290,11 +1290,12 @@ const mixHex = (a, b, t) => {
   const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16), ch = (sh) => Math.round(((pa >> sh) & 255) * (1 - t) + ((pb >> sh) & 255) * t);
   return 'rgb(' + ch(16) + ',' + ch(8) + ',' + ch(0) + ')';
 };
-function buildGround() {
-  const side = Math.ceil((WORLD + 2 * MG) * GS);
-  const cv = document.createElement('canvas'); cv.width = cv.height = side;
-  const g = cv.getContext('2d'); g.setTransform(GS, 0, 0, GS, MG * GS, MG * GS);   // world coordinates, island at 0..WORLD
+/* Paints the whole ground (rect = null) or only the part inside rect (used for the sharp detail window around the camera). g already has the world transform. */
+function paintGround(g, rect) {
+  const edge = !rect || rect.x0 < 150 || rect.y0 < 150 || rect.x1 > WORLD - 150 || rect.y1 > WORLD - 150;   // water, beach and wall only matter near the coast
+  const vis = (x0, y0, x1, y1) => !rect || (x1 >= rect.x0 && x0 <= rect.x1 && y1 >= rect.y0 && y0 <= rect.y1);
   const rr = (d, r) => { g.beginPath(); g.roundRect(-d, -d, WORLD + 2 * d, WORLD + 2 * d, r); };
+  if (edge) {
   // water: turquoise shallows near the beach, deep blue further out
   for (let d = MG + 80; d >= 0; d -= 30) { g.fillStyle = mixHex('#35bfc9', '#10345c', Math.pow(Math.min(1, d / 540), 0.65)); rr(d, 90 + d * 0.4); g.fill(); }
   // beach: dark wet sand, then dry sand, with a few speckles
@@ -1307,14 +1308,16 @@ function buildGround() {
   g.fillStyle = '#5d6577'; rr(40, 28); g.fill();
   g.fillStyle = '#aab2c3'; rr(34, 24); g.fill();
   g.fillStyle = '#c9d0de'; rr(28, 20); g.fill();
+  }
   g.fillStyle = '#272d3a'; g.fillRect(0, 0, WORLD, WORLD);
   const { road, blockSize } = CONFIG.world, step = blockSize + road;
   for (let gy = 0; gy < BN; gy++) for (let gx = 0; gx < BN; gx++)
-    g.drawImage(blockSprites[buildingAt(gx, gy) >= 0 ? 4 : blockVariant(gx, gy)], gx * step + road / 2, gy * step + road / 2, blockSize, blockSize);
+    if (vis(gx * step, gy * step, gx * step + step, gy * step + step)) g.drawImage(blockSprites[buildingAt(gx, gy) >= 0 ? 4 : blockVariant(gx, gy)], gx * step + road / 2, gy * step + road / 2, blockSize, blockSize);
   // road markings: white edge lines, yellow centre dashes (broken at junctions) and zebra crossings
   const R2 = road / 2;
   for (let i = 1; i < BN; i++) for (let j = 0; j < BN; j++) {
     const c = i * step, a0 = j * step + R2, a1 = (j + 1) * step - R2;
+    if (!vis(c - R2, a0, c + R2, a1) && !vis(a0, c - R2, a1, c + R2)) continue;
     g.setLineDash([22, 18]); g.strokeStyle = 'rgba(255,214,90,0.6)'; g.lineWidth = 3; g.beginPath();
     g.moveTo(c, a0); g.lineTo(c, a1); g.moveTo(a0, c); g.lineTo(a1, c); g.stroke();
     g.setLineDash([16, 26]); g.strokeStyle = 'rgba(255,255,255,0.32)'; g.lineWidth = 2.5; g.beginPath();   // lane dividers (wide roads have 4 lanes)
@@ -1326,16 +1329,18 @@ function buildGround() {
   }
   const nb = Math.floor((R2 - 6) / 13);                                                        // zebra stripes that span the whole road
   for (let i = 1; i < BN; i++) for (let j = 1; j < BN; j++) {                                  // junction box: slightly different asphalt
-    g.fillStyle = 'rgba(255,255,255,0.045)'; g.fillRect(i * step - R2, j * step - R2, road, road);
+    if (vis(i * step - R2, j * step - R2, i * step + R2, j * step + R2)) { g.fillStyle = 'rgba(255,255,255,0.045)'; g.fillRect(i * step - R2, j * step - R2, road, road); }
   }
   g.fillStyle = 'rgba(255,255,255,0.6)';
   for (let i = 1; i < BN; i++) for (let j = 1; j < BN; j++) {
     const cx = i * step, cy = j * step, d = R2 + 16;
+    if (!vis(cx - d - 30, cy - d - 30, cx + d + 30, cy + d + 30)) continue;
     for (let k = -nb; k <= nb; k++) {
       g.fillRect(cx + k * 13 - 4, cy - d - 14, 8, 28); g.fillRect(cx + k * 13 - 4, cy + d - 14, 8, 28);
       g.fillRect(cx - d - 14, cy + k * 13 - 4, 28, 8); g.fillRect(cx + d - 14, cy + k * 13 - 4, 28, 8);
     }
   }
+  if (edge) {
   g.strokeStyle = 'rgba(0,0,0,0.4)'; g.lineWidth = 6; g.strokeRect(0, 0, WORLD, WORLD);        // curb where the street meets the wall
   // bollards along the wall
   const post = (x, y) => { g.fillStyle = 'rgba(0,0,0,0.3)'; g.beginPath(); g.ellipse(x + 3, y + 4, 7, 5, 0, 0, TAU); g.fill();
@@ -1353,6 +1358,13 @@ function buildGround() {
   };
   pier(WORLD * 0.3, WORLD + 36, 70, 300, true);
   pier(WORLD + 36, WORLD * 0.62, 280, 70, false);
+  }
+}
+function buildGround() {
+  const side = Math.ceil((WORLD + 2 * MG) * GS);
+  const cv = document.createElement('canvas'); cv.width = cv.height = side;
+  const g = cv.getContext('2d'); g.setTransform(GS, 0, 0, GS, MG * GS, MG * GS);   // world coordinates, island at 0..WORLD
+  paintGround(g, null);
   groundCv = cv; groundMips = [cv];
   let prev = cv;                                                   // each level is half the size of the last, filtered
   for (let l = 1; l <= 2; l++) {
@@ -1362,6 +1374,17 @@ function buildGround() {
   }
 }
 buildGround();
+/* DETAIL WINDOW: the whole-map texture is low resolution (memory), which looks blocky when the camera is close. So a small, sharper copy of the ground around
+   the camera is repainted whenever the camera has moved a bit, and near rows are drawn from that instead. */
+const DET = { size: input.touch ? 1400 : 1500, scale: input.touch ? 1.0 : 1.3, cv: null, g: null, cx: 0, cy: 0, x0: 0, y0: 0, ok: false };
+function updateDetail() {
+  if (!DET.cv) { DET.cv = document.createElement('canvas'); DET.cv.width = DET.cv.height = Math.round(DET.size * DET.scale); DET.g = DET.cv.getContext('2d'); }
+  if (DET.ok && Math.abs(cam.x - DET.cx) < DET.size * 0.12 && Math.abs(cam.y - DET.cy) < DET.size * 0.12) return;
+  DET.cx = cam.x; DET.cy = cam.y; DET.x0 = cam.x - DET.size / 2; DET.y0 = cam.y - DET.size / 2;
+  const g = DET.g; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, DET.cv.width, DET.cv.height);
+  g.setTransform(DET.scale, 0, 0, DET.scale, -DET.x0 * DET.scale, -DET.y0 * DET.scale);
+  paintGround(g, { x0: DET.x0, y0: DET.y0, x1: DET.x0 + DET.size, y1: DET.y0 + DET.size }); DET.ok = true;
+}
 
 /* Water life that moves: sparkles, foam waves rolling onto the beach, buoys and sailing boats. */
 const sparkles = [], boats = [], buoys = [];
@@ -1582,14 +1605,20 @@ function drawGround() {
   drawSky();
   ctx.fillStyle = '#10345c'; ctx.fillRect(0, yh, Wc, Hc - yh);
   const yFarRow = yh + (yf - yh) * cam.kE, rowsMul = QUALITY[qLevel].rows, top = groundMips.length - 1;
-  let y = Math.floor(yFarRow);                                             // rows above this are completely hidden by fog
-  while (y < Hc) {                                                         // thin strips; far rows are fogged so they can be coarser
-    const k = (y - yh) / (yf - yh), step = Math.round((k < 0.5 ? 4 : k < 0.8 ? 3 : 2) * rowsMul);
+  updateDetail();
+  let y = Math.floor(yFarRow * DPR) / DPR;                                 // rows above this are completely hidden by fog
+  while (y < Hc) {                                                         // thin strips (whole device pixels, so no seams); far rows are fogged so they can be coarser
+    const k = (y - yh) / (yf - yh), step = Math.max(1, Math.round((k < 0.5 ? 3 : k < 0.8 ? 2 : 1.5) * rowsMul)) / DPR;
     const k2 = (y + step - yh) / (yf - yh);
     const wy = cam.y + Dp - Dp / k, wy2 = cam.y + Dp - Dp / k2;
     if (wy2 >= -MG && wy <= WORLD + MG) {
       const halfW = (Wc / 2) / (cam.zoom * k), vf = Math.max(0.5, (wy2 - wy) * S) / step, hf = S / (cam.zoom * k);
       const lvl = Math.min(top, Math.max(0, Math.floor(Math.log2(Math.max(1, vf, hf)))));   // pick the pre-filtered texture that matches how far this row is minified
+      const wl = cam.x - halfW - cam.shx / (cam.zoom * k), sh = Math.max(0.5, wy2 - wy);
+      if (lvl === 0 && DET.ok && DET.scale / (cam.zoom * k) < 1.5 && sh * DET.scale / step < 1.5 && wl >= DET.x0 && wl + 2 * halfW <= DET.x0 + DET.size && wy >= DET.y0 && wy2 <= DET.y0 + DET.size) {
+        ctx.drawImage(DET.cv, (wl - DET.x0) * DET.scale, (wy - DET.y0) * DET.scale, 2 * halfW * DET.scale, sh * DET.scale, 0, y + cam.shy, Wc, step);
+        y += step; continue;
+      }
       const sl = S / (1 << lvl);
       ctx.drawImage(groundMips[lvl], (cam.x - halfW + MG - cam.shx / (cam.zoom * k)) * sl, (wy + MG) * sl, 2 * halfW * sl, Math.max(0.5, (wy2 - wy) * sl), 0, y + cam.shy, Wc, step);
     }
@@ -1601,6 +1630,16 @@ function drawGround() {
   fog.addColorStop(0, HORIZON); fog.addColorStop(Math.max(0.01, (yFar - yh) / (yNear - yh)), FOG);
   fog.addColorStop(1, 'rgba(' + fc[0] + ',' + fc[1] + ',' + fc[2] + ',0)');
   ctx.fillStyle = fog; ctx.fillRect(0, yh, Wc, yNear - yh);
+  // slow shimmering swell lines in the haze, so the open sea beyond the coast is never a flat colour
+  const band = yFarRow + (yNear - yFarRow) * 0.55 - yh;
+  if (band > 40 && qLevel < 3) {
+    ctx.fillStyle = '#d6ebff';
+    for (let i = 0; i < 16; i++) {
+      const f = (i + 1) / 17, yy = yh + band * (0.15 + 0.85 * f * f), w = 50 + ((i * 37) % 90) * (0.5 + f), hh = 1 + f * 2.2, sp = 5 + i * 1.7;
+      for (let j = 0; j < 3; j++) { const x = (((j * 331 + i * 173 + game.time * sp) % (Wc + 240)) + Wc + 240) % (Wc + 240) - 120; ctx.globalAlpha = 0.05 + 0.07 * f; ctx.fillRect(x, yy, w, hh); }
+    }
+    ctx.globalAlpha = 1;
+  }
 }
 
 /* A building as a 3D box: front wall (textured), a visible side wall, and a roof that shrinks with distance. */
@@ -1641,14 +1680,15 @@ function drawBuilding(gx, gy, kind) {
   const l = gx * BSTEP + h + I, t = gy * BSTEP + h + I, r = l + S - 2 * I, b = t + S - 2 * I;
   if (b - cam.y > cam.Dp - 90) return;                                      // too close / behind the camera
   const kf = cam.Dp / (cam.Dp - (b - cam.y)), kb = cam.Dp / (cam.Dp - (t - cam.y));
-  const fa = fogAlpha(kf) * (kf > 1.05 ? clamp(1 - (kf - 1.05) / 0.3, 0.1, 1) : 1); if (fa <= 0.02) return;   // very close to the camera: fade out instead of ballooning
+  const fa = fogAlpha(kf); if (fa <= 0.02) return;
+  const sink = kf > 1.05 ? clamp((kf - 1.05) / 0.35, 0, 1) : 0;            // very close to the camera: the building sinks into the ground instead of ballooning or turning into a ghost
   const sf = cam.zoom * kf, sb = cam.zoom * kb, cx = cam.Wc / 2 + cam.shx, span = cam.yf - cam.yh;
   const yGf = cam.yh + span * kf + cam.shy, yGb = cam.yh + span * kb + cam.shy;
   const xlf = cx + (l - cam.x) * sf, xrf = cx + (r - cam.x) * sf, xlb = cx + (l - cam.x) * sb, xrb = cx + (r - cam.x) * sb;
-  const yTf = yGf - H * sf, yTb = yGb - H * sb;
+  const Hs = H * (1 - 0.88 * sink), yTf = yGf - Hs * sf, yTb = yGb - Hs * sb;
   if (Math.max(xrf, xrb) < -20 || Math.min(xlf, xlb) > cam.Wc + 20 || yGf < -20) return;
   // x-ray: a building standing between the camera and your crowd turns see-through so you never lose yourself behind it
-  const hides = player.alive && b > player.leader.y - 20 && cam.px > Math.min(xlf, xlb) - 50 && cam.px < Math.max(xrf, xrb) + 50 && cam.py > Math.min(yTf, yTb) - 20 && cam.py < yGf + 10;
+  const hides = player.alive && b > player.leader.y - 20 && cam.px > Math.min(xlf, xlb) - 14 && cam.px < Math.max(xrf, xrb) + 14 && cam.py > Math.min(yTf, yTb) - 20 && cam.py < yGf + 10;
   ctx.globalAlpha = hides ? fa * 0.28 : fa;
   if (cam.x > r || cam.x < l) {                                             // the side wall that faces the camera
     const xf = cam.x > r ? xrf : xlf, xb = cam.x > r ? xrb : xlb;
