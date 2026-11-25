@@ -11,7 +11,7 @@
 const CONFIG = {
   world: { size: 4440, blockSize: 220, road: 150, buildingChance: 0.35, buildingInset: 12 }, // buildingChance = share of blocks that are solid 3D buildings
   // Map power-ups (grab them with your leader; bots grab them too)
-  powerups: { count: 16, respawnSec: 8, radius: 24, duration: { magnet: 9, speed: 6, shield: 6 } },
+  powerups: { count: 13, respawnSec: 10, radius: 24, duration: { magnet: 9, speed: 6, shield: 6 } },
   // Coins: earned every round (a lot more when you WIN), spent in the shop on skins and permanent upgrades.
   economy: { winCoins: 100, loseDivisor: 20 },   // win = winCoins + peak/5; loss = peak/loseDivisor
   skins: [
@@ -37,7 +37,7 @@ const CONFIG = {
     minSizeSpeed: 0.78,      // ...but never below this fraction
   },
   boost: { max: 100, drain: 40, regen: 16, minToStart: 20 },
-  units: { radius: 8, leaderRadius: 13, maxUnits: 3200, collectExtra: 3, fightExtra: 14 }, // fightExtra = extra reach when crowds touch (bigger = easier to catch someone)
+  units: { radius: 8, leaderRadius: 13, maxUnits: 3200, collectExtra: 3, fightExtra: 5 }, // fightExtra = extra reach when crowds touch (bigger = easier to catch someone)
   civilians: {
     count: 800,           // neutral people kept on the map
     respawnPerSec: 45,
@@ -49,7 +49,7 @@ const CONFIG = {
     startMin: 1, startMax: 3,
     graceSeconds: 12,     // nobody (bots or player alike) gets hunted for this long after a round starts
     turnRate: 2.6,        // bots turn slower than the player (rad/sec)
-    speedMult: 0.78,      // bots' leader speed vs the player's
+    speedMult: 0.82,      // bots' leader speed vs the player's
     thinkInterval: 0.65,  // sec between AI decisions
     sight: 360,           // px they can see crowds
     fleeRatio: 1.15,      // flee crowds bigger than own * this
@@ -59,9 +59,9 @@ const CONFIG = {
     difficultyMax: 0.3,      // ...capped (scales bot speed, sight, aggression)
   },
   combat: {
-    grabInterval: 0.015,  // sec between units the bigger crowd merges from a smaller one it touches (higher = easier to escape)
-    maxBatch: 6, batchPerRatio: 2, batchRange: 70, // snowball: up to maxBatch people flip per touch, more when the size gap is big
-    absorbBoost: 35, absorbTurbo: 1.6, streakWindow: 9, // rewards for swallowing a whole crowd
+    grabInterval: 0.03,   // sec between units the bigger crowd merges from a smaller one it touches (higher = easier to escape)
+    maxBatch: 2, batchPerRatio: 1, batchRange: 45, // snowball: up to maxBatch people flip per touch, more when the size gap is big
+    absorbBoost: 20, absorbTurbo: 1, streakWindow: 9, // rewards for swallowing a whole crowd
     leaderDuelRatio: 2.0, // (unused for unequal crowds now; kept for tuning ties)
     shakeOnKillSize: 8,   // shake when a crowd at least this big is eliminated near you
   },
