@@ -9,7 +9,7 @@
    CONFIG - every tunable number lives here.
    --------------------------------------------------------------------- */
 const CONFIG = {
-  world: { size: 4440, blockSize: 220, road: 150, buildingChance: 0.35, buildingInset: 12 }, // buildingChance = share of blocks that are solid 3D buildings
+  world: { size: 4444, blockSize: 220, road: 184, buildingChance: 0.35, buildingInset: 12 }, // buildingChance = share of blocks that are solid 3D buildings. size must be a whole multiple of blockSize + road
   // Map power-ups (grab them with your leader; bots grab them too)
   powerups: { count: 13, respawnSec: 10, radius: 24, duration: { magnet: 9, speed: 6, shield: 6 } },
   // Coins: earned every round (a lot more when you WIN), spent in the shop on skins and permanent upgrades.
