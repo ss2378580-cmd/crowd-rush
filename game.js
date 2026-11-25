@@ -1608,7 +1608,7 @@ function drawGround() {
   updateDetail();
   let y = Math.floor(yFarRow * DPR) / DPR;                                 // rows above this are completely hidden by fog
   while (y < Hc) {                                                         // thin strips (whole device pixels, so no seams); far rows are fogged so they can be coarser
-    const k = (y - yh) / (yf - yh), step = Math.max(1, Math.round((k < 0.5 ? 3 : k < 0.8 ? 2 : 1.5) * rowsMul)) / DPR;
+    const k = (y - yh) / (yf - yh), step = Math.max(1, Math.round(rowsMul)) / DPR;   // 1 device pixel per strip at full quality: a taller strip shows as a staircase on every slanted road edge
     const k2 = (y + step - yh) / (yf - yh);
     const wy = cam.y + Dp - Dp / k, wy2 = cam.y + Dp - Dp / k2;
     if (wy2 >= -MG && wy <= WORLD + MG) {
