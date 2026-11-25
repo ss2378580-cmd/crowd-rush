@@ -11,7 +11,7 @@
 const CONFIG = {
   world: { size: 4440, blockSize: 220, road: 150, buildingChance: 0.35, buildingInset: 12 }, // buildingChance = share of blocks that are solid 3D buildings
   // Map power-ups (grab them with your leader; bots grab them too)
-  powerups: { count: 10, respawnSec: 12, radius: 24, duration: { magnet: 9, speed: 6, shield: 6 } },
+  powerups: { count: 16, respawnSec: 8, radius: 24, duration: { magnet: 9, speed: 6, shield: 6 } },
   // Coins: earned every round (a lot more when you WIN), spent in the shop on skins and permanent upgrades.
   economy: { winCoins: 100, loseDivisor: 20 },   // win = winCoins + peak/5; loss = peak/loseDivisor
   skins: [
@@ -37,7 +37,7 @@ const CONFIG = {
     minSizeSpeed: 0.78,      // ...but never below this fraction
   },
   boost: { max: 100, drain: 40, regen: 16, minToStart: 20 },
-  units: { radius: 8, leaderRadius: 13, maxUnits: 3200, collectExtra: 3, fightExtra: 1 },
+  units: { radius: 8, leaderRadius: 13, maxUnits: 3200, collectExtra: 3, fightExtra: 14 }, // fightExtra = extra reach when crowds touch (bigger = easier to catch someone)
   civilians: {
     count: 800,           // neutral people kept on the map
     respawnPerSec: 45,
@@ -49,7 +49,7 @@ const CONFIG = {
     startMin: 1, startMax: 3,
     graceSeconds: 12,     // nobody (bots or player alike) gets hunted for this long after a round starts
     turnRate: 2.6,        // bots turn slower than the player (rad/sec)
-    speedMult: 0.85,      // bots' leader speed vs the player's
+    speedMult: 0.78,      // bots' leader speed vs the player's
     thinkInterval: 0.65,  // sec between AI decisions
     sight: 360,           // px they can see crowds
     fleeRatio: 1.15,      // flee crowds bigger than own * this
@@ -59,7 +59,9 @@ const CONFIG = {
     difficultyMax: 0.3,      // ...capped (scales bot speed, sight, aggression)
   },
   combat: {
-    grabInterval: 0.04,   // sec between units the bigger crowd merges from a smaller one it touches (higher = easier to escape)
+    grabInterval: 0.015,  // sec between units the bigger crowd merges from a smaller one it touches (higher = easier to escape)
+    maxBatch: 6, batchPerRatio: 2, batchRange: 70, // snowball: up to maxBatch people flip per touch, more when the size gap is big
+    absorbBoost: 35, absorbTurbo: 1.6, streakWindow: 9, // rewards for swallowing a whole crowd
     leaderDuelRatio: 2.0, // (unused for unequal crowds now; kept for tuning ties)
     shakeOnKillSize: 8,   // shake when a crowd at least this big is eliminated near you
   },
@@ -767,6 +769,15 @@ function absorbCrowd(winner, loser) {
   const f = addFollower(winner, lx, ly); if (f) f.popT = game.time;      // the old leader becomes a follower
   burst(lx, ly, winner.color, 22, 220);
   winner.kills++;
+  // FUN: every crowd you swallow refills boost, gives a short turbo, and chains into streak call-outs
+  winner.boost = Math.min(CONFIG.boost.max, winner.boost + CONFIG.combat.absorbBoost); winner.boostLock = false;
+  winner.fx.speed = Math.max(winner.fx.speed || 0, game.time + CONFIG.combat.absorbTurbo);
+  if (game.time - (winner.streakAt || -99) < CONFIG.combat.streakWindow) winner.streak = (winner.streak || 1) + 1; else winner.streak = 1;
+  winner.streakAt = game.time;
+  if (winner.isPlayer) {
+    const names = ['', 'ABSORBED!', 'DOUBLE ABSORB!', 'TRIPLE ABSORB!', 'RAMPAGE!', 'UNSTOPPABLE!'];
+    feed(names[Math.min(winner.streak, 5)] + ' +' + size, winner.color, true);
+  }
   if (inView(lx, ly, 200)) { addShake(Math.min(24, 6 + size * 0.6)); if (size >= 4) sfxBig(); else sfxCollect(); }
   if (winner.isPlayer) { bounceCount(); haptic(size >= 6 ? 40 : 15); }
   eliminate(loser, winner);   // frees the leader and ends the round if that was the player / the last bot
@@ -788,8 +799,16 @@ function resolveFight(a, b) {
     const winner = sa > sb ? ca : cb, loser = sa > sb ? cb : ca, lu = a.crowd === loser ? a : b;
     if (game.time < (loser.grabReady || 0)) return;
     loser.grabReady = game.time + CONFIG.combat.grabInterval;
-    if (!lu.isLeader) grabUnit(winner, loser, lu);
-    else if (loser.units.length > 0) grabUnit(winner, loser, loser.units[loser.units.length - 1]);
+    if (!lu.isLeader) {
+      grabUnit(winner, loser, lu);
+      // SNOWBALL: the bigger the size gap, the more of the loser's nearby people switch sides in one touch
+      const C = CONFIG.combat, batch = Math.min(C.maxBatch, Math.floor(Math.max(sa, sb) / Math.max(1, Math.min(sa, sb))) * C.batchPerRatio);
+      for (let n = 1, i = loser.units.length - 1; n < batch && i >= 0; i--) {
+        const o = loser.units[i]; if (!o) continue;
+        const dx = o.x - lu.x, dy = o.y - lu.y;
+        if (dx * dx + dy * dy < C.batchRange * C.batchRange) { grabUnit(winner, loser, o); n++; }
+      }
+    } else if (loser.units.length > 0) grabUnit(winner, loser, loser.units[loser.units.length - 1]);
     else absorbCrowd(winner, loser);          // nothing left but the leader: it joins the winner
     return;
   }
