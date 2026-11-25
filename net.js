@@ -10,12 +10,21 @@ const TEAMS = [
   { name: 'Solo', color: null }, { name: 'Red', color: '#ff4d4d' }, { name: 'Blue', color: '#2f9bff' },
   { name: 'Green', color: '#4ade80' }, { name: 'Gold', color: '#ffcf33' },
 ];
-const MP = { duration: 240, snapHz: 8, maxBots: 10 };
+const MP = {
+  duration: 240, snapHz: 8, maxBots: 10,
+  maxPlayers: 10,        // room cap (the host plus this many minus one)
+  msgBudget: 40,         // snapshot deliveries per second the host allows itself in total (snapshots x clients), keeps us under the realtime plan quota
+  inMinGap: 250, inBoostGap: 110, inBeat: 700,  // client steering messages: at most ~4/s, boost changes slightly faster, heartbeat while idle
+  maxNeutralsPerSnap: 220,                      // bounds the size of one snapshot
+  dropGrace: 8,          // seconds a player may vanish from presence (network blip) before their crowd is removed
+  hostSilence: 6, giveUp: 28, // client: seconds without snapshots before "reconnecting" / before leaving
+};
 const FX_KEYS = ['magnet', 'speed', 'shield'];
 const PK_NAMES = Object.keys(PK_TYPES);
 const mp = {
   sb: null, ch: null, code: null, isHost: false, players: new Map(), bots: 6, started: false, hostSeen: false,
   inputAt: 0, lastIn: { a: 0, b: 0 }, snapAcc: 0, seq: 0, lastN: new Map(), lastFull: -99, snapAt: 0, neutrals: new Map(), peak: 1, ended: false,
+  inChs: new Map(), myIn: null, inReady: false, everSub: false, absent: new Map(), pkSig: '', syncAt: 0, warned: false, rxCount: 0,
 };
 const $ = (id) => document.getElementById(id);
 const BUILD = (document.querySelector('meta[name=build]') || {}).content || '0';
@@ -32,7 +41,8 @@ function loadSupabase() {
     s.onerror = () => rej(new Error('Could not load the multiplayer library.')); document.head.appendChild(s);
   });
 }
-const presenceInfo = () => ({ id: net.id, name: myName(), team: net.team, host: mp.isHost, color: skinColor(), kind: skinKind() });
+mp.joinedAt = Date.now();
+const presenceInfo = () => ({ id: net.id, name: myName(), team: net.team, host: mp.isHost, color: skinColor(), kind: skinKind(), t: mp.joinedAt });
 const hostPresent = () => [...mp.players.values()].some((p) => p.host);
 function send(payload) { if (mp.ch) mp.ch.send({ type: 'broadcast', event: 'm', payload }); }
 
@@ -41,27 +51,58 @@ async function mpConnect(code, asHost) {
   try { await loadSupabase(); } catch (e) { return mpFail(e.message); }
   if (!window.CR_NET || !CR_NET.url) return mpFail('Multiplayer is not configured.');
   mp.sb = mp.sb || window.supabase.createClient(CR_NET.url, CR_NET.key, {
-    realtime: { params: { eventsPerSecond: 30 } }, auth: { persistSession: false, autoRefreshToken: false, storageKey: 'cr-anon' },
+    realtime: { params: { eventsPerSecond: 20 } }, auth: { persistSession: false, autoRefreshToken: false, storageKey: 'cr-anon' },
   });
   net.id = net.id || ('p' + Math.random().toString(36).slice(2, 8));
-  mp.code = code; mp.isHost = asHost; mp.players.clear(); mp.started = false; mp.hostSeen = false; mp.ended = false;
+  mp.code = code; mp.isHost = asHost; mp.players.clear(); mp.started = false; mp.hostSeen = false; mp.ended = false; mp.everSub = false; mp.joinedAt = Date.now(); mp.warned = false;
   const ch = mp.sb.channel('cr:' + code, { config: { broadcast: { self: false, ack: false }, presence: { key: net.id } } });
   mp.ch = ch;
   ch.on('presence', { event: 'sync' }, onPresence);
   ch.on('broadcast', { event: 'm' }, (m) => onMsg(m.payload));
   ch.subscribe(async (status) => {
     if (status === 'SUBSCRIBED') {
-      await ch.track(presenceInfo());
-      $('mpConnecting').classList.add('hidden'); showLobby();
-      clearTimeout(mp.joinTimer);
-      if (!asHost) mp.joinTimer = setTimeout(() => { if (!hostPresent() && !mp.started) mpFail('Room ' + code + ' was not found (or the host has left).'); }, 3000);
-    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') mpFail('Could not reach the multiplayer service. Check your connection and try again.');
+      try { await ch.track(presenceInfo()); } catch (e) { /* retried on the next rejoin */ }
+      $('mpConnecting').classList.add('hidden');
+      if (!mp.everSub) {
+        mp.everSub = true; showLobby();
+        if (!asHost) { openOwnInput(); mp.joinTimer = setTimeout(() => { if (!hostPresent() && !mp.started) mpFail('Room ' + code + ' was not found (or the host has left).'); }, 3000); }
+      }
+    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      // before the first connection: give up. After it: the library rejoins on its own; the watchdog decides when it is hopeless.
+      if (!mp.everSub) mpFail('Could not reach the multiplayer service. Check your connection and try again.');
+    }
   });
 }
 function mpDisconnect() {
   clearTimeout(mp.joinTimer);
   try { if (mp.ch && mp.sb) mp.sb.removeChannel(mp.ch); } catch (e) { /* ignore */ }
+  for (const id of [...mp.inChs.keys()]) closeInChannel(id);
+  try { if (mp.myIn && mp.sb) mp.sb.removeChannel(mp.myIn); } catch (e) { /* ignore */ }
+  mp.myIn = null; mp.inReady = false; mp.absent.clear(); mp.pkSig = '';
   mp.ch = null; mp.started = false; mp.isHost = false; mp.players.clear();
+}
+/* Steering goes through one private channel per player that only the host listens to, so a client's message is delivered once, not to everybody. */
+const inTopic = (id) => 'cr:' + mp.code + ':in:' + id;
+function openOwnInput() {
+  if (mp.myIn) return;
+  const ch = mp.sb.channel(inTopic(net.id), { config: { broadcast: { self: false, ack: false } } });
+  ch.subscribe((st) => { mp.inReady = st === 'SUBSCRIBED'; });
+  mp.myIn = ch;
+}
+function openInChannel(id) {
+  if (mp.inChs.has(id) || !mp.sb) return;
+  const ch = mp.sb.channel(inTopic(id), { config: { broadcast: { self: false, ack: false } } });
+  ch.on('broadcast', { event: 'i' }, (m) => onInput(id, m.payload));
+  ch.subscribe(); mp.inChs.set(id, ch);
+}
+function closeInChannel(id) {
+  const ch = mp.inChs.get(id); if (!ch) return; mp.inChs.delete(id);
+  try { mp.sb.removeChannel(ch); } catch (e) { /* ignore */ }
+}
+function onInput(id, m) {
+  if (!mp.isHost || !m) return;
+  const c = crowdById(id), a = +m.a;
+  if (c && c.remote && Number.isFinite(a)) { c.inAngle = a; c.inBoost = !!m.b; c.inAt = game.time; }
 }
 function mpFail(msg) {
   mpDisconnect(); $('mpConnecting').classList.add('hidden'); $('lobby').classList.add('hidden');
@@ -72,15 +113,22 @@ function onPresence() {
   for (const k in st) { const m = st[k][0]; if (m && m.id) mp.players.set(m.id, { id: m.id, name: String(m.name || 'Guest').slice(0, 14), team: +m.team || 0, host: !!m.host, color: m.color || '#2f9bff', kind: KINDS.includes(m.kind) ? m.kind : 'citizen' }); }
   const seenNames = new Map();                      // two people with the same name become "Name", "Name 2"... so nobody is confused
   for (const p of [...mp.players.values()].sort((x, y) => (x.id < y.id ? -1 : 1))) { const k = p.name.toLowerCase(), c = seenNames.get(k) || 0; seenNames.set(k, c + 1); if (c) p.name = (p.name.slice(0, 11) + ' ' + (c + 1)).trim(); }
+  const order = [...mp.players.values()].sort((x, y) => (+y.host - +x.host) || ((x.t || 0) - (y.t || 0)) || (x.id < y.id ? -1 : 1));   // host first, then by join time
+  order.forEach((p, i) => { p.over = i >= MP.maxPlayers; });
+  const me = mp.players.get(net.id);
+  if (me && me.over && !mp.isHost) return mpFail('That room is full (' + MP.maxPlayers + ' players).');
+  if (mp.isHost) { for (const p of mp.players.values()) if (!p.host && p.id !== net.id && !p.over) openInChannel(p.id); for (const id of [...mp.inChs.keys()]) if (!mp.players.has(id)) closeInChannel(id); }
   if (hostPresent()) mp.hostSeen = true;
   if (!mp.isHost && mp.hostSeen && !hostPresent()) return mpFail('The host left the room.');
   if (mp.isHost && mp.started && net.mode === 'host') hostSyncPlayers();
   renderLobby();
 }
 function onMsg(m) {
+  try { onMsgInner(m); } catch (e) { if (window.console) console.warn('net message error', e); }
+}
+function onMsgInner(m) {
   if (!m) return;
-  if (m.t === 'in' && mp.isHost) { const c = crowdById(m.id); if (c && c.remote) { c.inAngle = +m.a || 0; c.inBoost = !!m.b; } }
-  else if (m.t === 'start' && !mp.isHost) clientStartMatch(m);
+  if (m.t === 'start' && !mp.isHost) clientStartMatch(m);
   else if (m.t === 's' && net.mode === 'client') clientOnSnapshot(m);
   else if (m.t === 'end' && !mp.isHost) showResult(m);
   else if (m.t === 'lobby' && !mp.isHost) toLobbyView();
@@ -145,11 +193,16 @@ function hostStartMatch() {
 function hostSyncPlayers() {
   let added = false;
   for (const p of mp.players.values()) {
-    if (crowdById(p.id)) continue;
+    if (crowdById(p.id) || p.over) continue;
     const sp = findSpawn(), c = makeCrowd(p.name, teamColor(p.team) || p.color, sp.x, sp.y, false, 0, { id: p.id, team: p.team, remote: true, kind: p.kind });
     c.fx.shield = game.time + 5; added = true; feed(p.name + ' joined the match', '#ffffff');
   }
-  for (const c of crowds.slice()) if (c.remote && !mp.players.has(c.id)) { dropCrowd(c); feed(c.name + ' left', '#ffffff'); }
+  for (const c of crowds.slice()) {                           // a player who blinks out of presence (bad network) gets a grace period before losing their crowd
+    if (!c.remote) continue;
+    if (mp.players.has(c.id)) { mp.absent.delete(c.id); continue; }
+    if (!mp.absent.has(c.id)) mp.absent.set(c.id, game.time);
+    if (game.time - mp.absent.get(c.id) > MP.dropGrace) { mp.absent.delete(c.id); dropCrowd(c); feed(c.name + ' left', '#ffffff'); }
+  }
   if (added) { mp.lastFull = -99; send({ t: 'start', dur: MP.duration, crowds: crowdMetas(), late: true }); }
 }
 function dropCrowd(c) {
@@ -171,8 +224,11 @@ function netHostTick(dt) {
     } else c.respawnAt = game.time + 1;
   }
   if (player.alive) mp.peak = Math.max(mp.peak, crowdSize(player));
+  if (game.time - mp.syncAt > 1) { mp.syncAt = game.time; hostSyncPlayers(); for (const c of crowds) if (c.remote && game.time - (c.inAt || 0) > 2.5) c.inBoost = false; }
+  // snapshot rate shrinks as more clients join, so total messages per second stay inside the realtime quota
+  const clients = Math.max(1, crowds.filter((c) => c.remote).length), hz = Math.max(3, Math.min(MP.snapHz, Math.floor(MP.msgBudget / clients)));
   mp.snapAcc += dt;
-  if (mp.snapAcc >= 1 / MP.snapHz) { mp.snapAcc = 0; sendSnapshot(); }
+  if (mp.snapAcc >= 1 / hz) { mp.snapAcc = 0; sendSnapshot(); }
 }
 function sendSnapshot() {
   const r = Math.round, cs = [];
@@ -186,11 +242,12 @@ function sendSnapshot() {
   for (let i = 0; i < units.length; i++) {
     const u = units[i]; if (!u.active || u.crowd) continue;
     cur.add(u.uid); const x = r(u.x), y = r(u.y), l = mp.lastN.get(u.uid);
-    if (full || !l || Math.abs(l[0] - x) >= 2 || Math.abs(l[1] - y) >= 2) { changed.push(u.uid, x, y); mp.lastN.set(u.uid, [x, y]); }
+    if ((full || !l || Math.abs(l[0] - x) >= 2 || Math.abs(l[1] - y) >= 2) && (full || changed.length < MP.maxNeutralsPerSnap * 3)) { changed.push(u.uid, x, y); mp.lastN.set(u.uid, [x, y]); }
   }
   const gone = []; for (const k of mp.lastN.keys()) if (!cur.has(k)) { gone.push(k); mp.lastN.delete(k); }
+  const pkAll = pickups.map((p) => [r(p.x), r(p.y), PK_NAMES.indexOf(p.type), p.on ? 1 : 0]), sig = JSON.stringify(pkAll), pk = (full || sig !== mp.pkSig) ? pkAll : null; mp.pkSig = sig;   // pickups only when they changed
   send({ t: 's', q: ++mp.seq, f: full ? 1 : 0, tl: r(game.timeLeft * 10) / 10, c: cs, n: b64(changed), r: b64(gone),
-    p: pickups.map((p) => [r(p.x), r(p.y), PK_NAMES.indexOf(p.type), p.on ? 1 : 0]), e: net.events.splice(0) });
+    p: pk, e: net.events.splice(0) });
 }
 function standings() {
   const m = new Map();
@@ -208,6 +265,7 @@ function netFinishMatch() {
 
 /* --------------------------------------------------------------- CLIENT side ---- */
 function clientStartMatch(m) {
+  mp.snapAt = performance.now(); mp.warned = false;
   if (mp.started) { ensureCrowds(m.crowds); return; }
   resetWorld(); net.mode = 'client'; mp.started = true; mp.ended = false; pickups.length = 0; player = null;
   game.timeLeft = m.dur; game.state = 'playing'; ensureCrowds(m.crowds);
@@ -265,7 +323,7 @@ function clientOnSnapshot(s) {
   }
   for (let i = 0; i < gone.length; i++) { const u = mp.neutrals.get(gone[i]); if (u) { freeUnit(u); mp.neutrals.delete(gone[i]); } }
   if (s.f) for (const [k, u] of mp.neutrals) if (u.seenQ !== s.q) { freeUnit(u); mp.neutrals.delete(k); }
-  pickups.length = 0; for (const p of s.p) pickups.push({ x: p[0], y: p[1], type: PK_NAMES[p[2]] || 'magnet', on: !!p[3], respawnAt: 0 });
+  if (s.p) { pickups.length = 0; for (const p of s.p) pickups.push({ x: p[0], y: p[1], type: PK_NAMES[p[2]] || 'magnet', on: !!p[3], respawnAt: 0 }); }
   for (const e of s.e) {
     if (e.t === 'f') feed(e.x, e.c, true);
     else if (e.t === 'd' && e.id === net.id) { feed('You were absorbed - respawning...', '#ffffff', true); sfxLose(); haptic(60); }
@@ -275,16 +333,22 @@ function clientOnSnapshot(s) {
 }
 function netSendInput() {
   if (!player || !player.alive) return;
-  const a0 = readPlayerDirection(), ang = a0 === null ? player.angle : a0, b = wantsBoost() ? 1 : 0, now = performance.now();
-  if (now - mp.inputAt < 100) return;
-  if (Math.abs(angDiff(mp.lastIn.a, ang)) > 0.04 || b !== mp.lastIn.b || now - mp.inputAt > 450) {
-    mp.inputAt = now; mp.lastIn = { a: ang, b }; send({ t: 'in', id: net.id, a: +ang.toFixed(2), b });
+  if (!mp.inReady || !mp.myIn) return;
+  const a0 = readPlayerDirection(), ang = a0 === null ? player.angle : a0, b = wantsBoost() ? 1 : 0, now = performance.now(), gap = now - mp.inputAt;
+  const boostFlip = b !== mp.lastIn.b;
+  if (gap < (boostFlip ? MP.inBoostGap : MP.inMinGap)) return;
+  if (boostFlip || Math.abs(angDiff(mp.lastIn.a, ang)) > 0.08 || gap > MP.inBeat) {
+    mp.inputAt = now; mp.lastIn = { a: ang, b }; mp.myIn.send({ type: 'broadcast', event: 'i', payload: { a: +ang.toFixed(2), b } });
   }
 }
 /* One frame on a client: no authority, just smooth motion of what the host reported. */
 function netClientFrame(dt) {
   game.time += dt; game.timeLeft = Math.max(0, game.timeLeft - dt);
   rebuildGrid(); updateCamera(dt);
+  const idle = (performance.now() - mp.snapAt) / 1000;                         // watchdog: the host (or our connection) went quiet
+  if (idle > MP.giveUp) { mpFail('Lost the connection to the host.'); return; }
+  if (idle > MP.hostSilence && !mp.warned) { mp.warned = true; feed('Connection is slow - reconnecting...', '#ffcf33', true); }
+  else if (idle < 2 && mp.warned) { mp.warned = false; feed('Reconnected!', '#4ade80', true); }
   const age = Math.min(0.4, (performance.now() - mp.snapAt) / 1000);
   for (const c of crowds) {
     if (!c.alive || !c.net) continue;
@@ -406,3 +470,22 @@ function initMultiplayerUi() {
   }
 }
 initMultiplayerUi();
+
+/* ------------------------------------------------------------- background driver ----
+   A hosting tab that is hidden (phone locked, other tab in front) stops getting animation frames, which would freeze the match for
+   everybody. A Web Worker timer is not throttled like page timers, so while hidden it keeps stepping the simulation (no drawing). */
+(function backgroundHost() {
+  let worker = null, lastT = 0, debt = 0;
+  try {
+    const url = URL.createObjectURL(new Blob(['setInterval(function(){postMessage(1)},100)'], { type: 'text/javascript' }));
+    worker = new Worker(url);
+  } catch (e) { worker = null; }
+  if (!worker) return;
+  worker.onmessage = () => {
+    const now = performance.now();
+    if (!document.hidden || net.mode !== 'host' || !mp.started) { lastT = now; debt = 0; return; }
+    debt = Math.min(2000, debt + (now - lastT)); lastT = now;
+    let guard = 0;
+    while (debt >= 50 && guard++ < 40) { debt -= 50; try { tick(last + 50, false); } catch (e) { break; } }
+  };
+})();

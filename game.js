@@ -1990,11 +1990,12 @@ function updateFx(dt) {
   for (let i = 0; i < decals.length; i++) { const d = decals[i]; if (d.on && (d.life -= dt) <= 0) d.on = false; }
 }
 let last = 0, civAcc = 0, civCheck = 0;
-function frame(now) {
-  requestAnimationFrame(frame);
+function frame(now) { requestAnimationFrame(frame); if (!document.hidden || net.mode !== 'host') tick(now, true); }
+/* One simulation step. draw=false is used by the background driver so a hosting tab that is hidden keeps the match alive. */
+function tick(now, draw) {
   const dt = Math.max(0, Math.min(0.05, (now - last) / 1000 || 0.016)); last = now;
   const raw = (now - lastRaw) / 1000; lastRaw = now;
-  if (raw > 0 && raw < 0.25) {                                  // performance governor: trade resolution for smoothness
+  if (draw && raw > 0 && raw < 0.25) {                                  // performance governor: trade resolution for smoothness
     govAvg += (raw - govAvg) * 0.06; govT += raw;
     if (govT > 1.5) {
       govT = 0;
@@ -2003,8 +2004,8 @@ function frame(now) {
       else govUp = 0;
     }
   }
-  if (!player) { render0(); return; }
-  if (net.mode === 'client') { netClientFrame(dt); render(); return; }   // followers of a multiplayer host only mirror its world
+  if (!player) { if (draw) render0(); return; }
+  if (net.mode === 'client') { netClientFrame(dt); if (draw) render(); return; }   // followers of a multiplayer host only mirror its world
 
   const running = true; // the menu shows bots roaming as an attract mode
   if (running) {
@@ -2048,7 +2049,7 @@ function frame(now) {
     }
     updateHud(dt);
   }
-  render();
+  if (draw) render();
 }
 function render0() { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = CONFIG.colors.bg; ctx.fillRect(0, 0, canvas.width, canvas.height); }
 
