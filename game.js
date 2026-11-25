@@ -131,7 +131,83 @@ function spawnParticle(x, y, vx, vy, life, size, color, ring) {
 const input = { keys: {}, joyActive: false, joyId: null, joyX: 0, joyY: 0, boost: false, touch: false };
 const joystick = { baseX: 0, baseY: 0, radius: 62 };
 const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d', { alpha: false });   // opaque canvas: cheaper compositing
+/* GPU GROUND: the street map is drawn by one WebGL shader (exact perspective, trilinear + anisotropic filtering) on a canvas BEHIND the game canvas.
+   That removes the stair-steps and shimmer the old strip-by-strip drawing had, and is much cheaper. If WebGL2 is missing the old strips are used. */
+const GL = (function () {
+  try {
+    const c = document.createElement('canvas'); c.id = 'groundGl';
+    c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block;pointer-events:none';
+    const gl = c.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+    if (!gl) return null;
+    const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p;void main(){gl_Position=vec4(p,0.0,1.0);}'));
+    const FRAG = [
+      '#version 300 es',
+      'precision highp float;',
+      'uniform sampler2D uBase; uniform sampler2D uDet;',
+      'uniform vec2 uRes; uniform float uDpr, uYh, uSpan, uShx, uShy, uDp, uCamX, uCamY, uZoom, uWc, uKE, uMG, uGS, uSide, uDetOn, uDetSize, uDetScale, uWorld;',
+      'uniform vec2 uDetOrg;',
+      'out vec4 o;',
+      'void main(){',
+      '  vec2 f = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y) / uDpr;',
+      '  float k0 = (f.y - uShy - uYh) / uSpan, k = max(k0, uKE);',
+      '  float wy = uCamY + uDp - uDp / k;',
+      '  float wx = uCamX + (f.x - uWc * 0.5 - uShx) / (uZoom * k);',
+      '  vec2 w = vec2(wx, wy);',
+      '  vec3 col = texture(uBase, (w + uMG) * uGS / uSide).rgb;',
+      '  vec2 ov = max(max(-w, w - vec2(uWorld)), vec2(0.0));',
+      '  col = mix(col, vec3(0.063, 0.204, 0.361), smoothstep(150.0, 450.0, max(ov.x, ov.y)) * (1.0 - smoothstep(0.25, 0.55, k)));   // far open sea: one calm colour, so the edge of the map texture never shows',
+      '  vec2 d = w - uDetOrg;',
+      '  vec4 t = texture(uDet, d / uDetSize);',
+      '  if (uDetOn > 0.5) {',
+      '    float edge = min(min(d.x, uDetSize - d.x), min(d.y, uDetSize - d.y));',
+      '    float a = clamp(edge / 60.0, 0.0, 1.0) * t.a * smoothstep(0.5, 0.75, k);',
+      '    col = mix(col, t.rgb, a);',
+      '  }',
+      '  o = k0 < uKE ? vec4(0.0) : vec4(col, 1.0);',
+      '}'
+    ].join('\n');
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FRAG));
+    gl.bindAttribLocation(prog, 0, 'p'); gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
+    const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    const U = {};
+    ['uBase', 'uDet', 'uRes', 'uDpr', 'uYh', 'uSpan', 'uShx', 'uShy', 'uDp', 'uCamX', 'uCamY', 'uZoom', 'uWc', 'uKE', 'uMG', 'uGS', 'uSide', 'uDetOn', 'uDetSize', 'uDetScale', 'uDetOrg', 'uWorld'].forEach((n) => { U[n] = gl.getUniformLocation(prog, n); });
+    const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+    const mkTex = (unit) => { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
+    const api = { cv: c, ready: false, lost: false, detOk: false };
+    // a 1x1 placeholder keeps the detail sampler valid until the first detail window is uploaded
+    const ph = mkTex(1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.uniform1i(U.uDet, 1);
+    api.setBase = (src) => {
+      if (src.width > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('map texture too large for this GPU');
+      mkTex(0); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+      gl.uniform1i(U.uBase, 0); api.ready = true;
+    };
+    api.setDetail = (src) => {
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, ph);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); api.detOk = true;
+    };
+    api.draw = (W, H, d) => {
+      if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+      gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.uniform2f(U.uRes, W, H); gl.uniform1f(U.uDpr, d.dpr); gl.uniform1f(U.uYh, d.yh); gl.uniform1f(U.uSpan, d.span); gl.uniform1f(U.uShx, d.shx); gl.uniform1f(U.uShy, d.shy);
+      gl.uniform1f(U.uDp, d.Dp); gl.uniform1f(U.uCamX, d.cx); gl.uniform1f(U.uCamY, d.cy); gl.uniform1f(U.uZoom, d.zoom); gl.uniform1f(U.uWc, d.Wc); gl.uniform1f(U.uKE, d.kE);
+      gl.uniform1f(U.uWorld, WORLD); gl.uniform1f(U.uMG, d.MG); gl.uniform1f(U.uGS, d.GS); gl.uniform1f(U.uSide, d.side);
+      gl.uniform1f(U.uDetOn, api.detOk ? 1 : 0); gl.uniform1f(U.uDetSize, d.detSize); gl.uniform1f(U.uDetScale, d.detScale); gl.uniform2f(U.uDetOrg, d.detX, d.detY);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+    c.addEventListener('webglcontextlost', (e) => { e.preventDefault(); api.lost = true; c.style.display = 'none'; });
+    canvas.parentNode.insertBefore(c, canvas);
+    return api;
+  } catch (e) { if (window.console) console.warn('WebGL ground unavailable, using the 2D fallback:', e && e.message); return null; }
+})();
+const ctx = canvas.getContext('2d', { alpha: !!GL });   // an opaque canvas is cheaper, but with the GPU ground it must be see-through below the horizon
 let W = 0, H = 0, DPR = 1;
 /* Render quality ladder. The governor in frame() steps down when frames get slow and back up when there is headroom. */
 const QUALITY = [{ dpr: 2, rows: 1, spark: 1 }, { dpr: 1.5, rows: 1.3, spark: 0.6 }, { dpr: 1.25, rows: 1.6, spark: 0.35 }, { dpr: 1, rows: 2, spark: 0.2 }, { dpr: 0.8, rows: 2.6, spark: 0 }];
@@ -1372,6 +1448,7 @@ function buildGround() {
     const mg = m.getContext('2d'); mg.imageSmoothingEnabled = true; mg.imageSmoothingQuality = 'high'; mg.drawImage(prev, 0, 0, m.width, m.height);
     groundMips.push(m); prev = m;
   }
+  if (GL) { try { GL.setBase(groundCv); } catch (e) { if (window.console) console.warn(e.message); GL.cv.remove(); GL.ready = false; } }
 }
 buildGround();
 /* DETAIL WINDOW: the whole-map texture is low resolution (memory), which looks blocky when the camera is close. So a small, sharper copy of the ground around
@@ -1384,6 +1461,7 @@ function updateDetail() {
   const g = DET.g; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, DET.cv.width, DET.cv.height);
   g.setTransform(DET.scale, 0, 0, DET.scale, -DET.x0 * DET.scale, -DET.y0 * DET.scale);
   paintGround(g, { x0: DET.x0, y0: DET.y0, x1: DET.x0 + DET.size, y1: DET.y0 + DET.size }); DET.ok = true;
+  if (GL && GL.ready && !GL.lost) { try { GL.setDetail(DET.cv); } catch (e) { GL.detOk = false; } }
 }
 
 /* Water life that moves: sparkles, foam waves rolling onto the beach, buoys and sailing boats. */
@@ -1603,10 +1681,14 @@ function drawSky() {
 function drawGround() {
   const Wc = cam.Wc, Hc = cam.Hc, yh = cam.yh, yf = cam.yf, Dp = cam.Dp, S = GS;
   drawSky();
-  ctx.fillStyle = '#10345c'; ctx.fillRect(0, yh, Wc, Hc - yh);
   const yFarRow = yh + (yf - yh) * cam.kE, rowsMul = QUALITY[qLevel].rows, top = groundMips.length - 1;
   updateDetail();
-  let y = Math.floor(yFarRow * DPR) / DPR;                                 // rows above this are completely hidden by fog
+  const useGL = GL && GL.ready && !GL.lost;
+  if (useGL) {
+    ctx.clearRect(0, yh, Wc, Hc - yh);                                         // the street map shows through from the canvas behind
+    GL.draw(W, H, { dpr: DPR, yh, span: yf - yh, shx: cam.shx, shy: cam.shy, Dp, cx: cam.x, cy: cam.y, zoom: cam.zoom, Wc, kE: cam.kE, MG, GS, side: groundCv.width, detSize: DET.size, detScale: DET.scale, detX: DET.x0, detY: DET.y0 });
+  } else { ctx.fillStyle = '#10345c'; ctx.fillRect(0, yh, Wc, Hc - yh); }
+  let y = useGL ? Hc : Math.floor(yFarRow * DPR) / DPR;                                 // rows above this are completely hidden by fog
   while (y < Hc) {                                                         // thin strips (whole device pixels, so no seams); far rows are fogged so they can be coarser
     const k = (y - yh) / (yf - yh), step = Math.max(1, Math.round(rowsMul)) / DPR;   // 1 device pixel per strip at full quality: a taller strip shows as a staircase on every slanted road edge
     const k2 = (y + step - yh) / (yf - yh);
@@ -1912,7 +1994,7 @@ function resize() {
   if (!resize.init) { resize.init = true; qBase = qLevel = input.touch ? 1 : 0; }   // phones start at a lower resolution
   DPR = Math.min(window.devicePixelRatio || 1, QUALITY[qLevel].dpr);
   W = Math.round(window.innerWidth * DPR); H = Math.round(window.innerHeight * DPR);
-  canvas.width = W; canvas.height = H;
+  canvas.width = W; canvas.height = H; if (GL) { GL.cv.width = W; GL.cv.height = H; }
   if (!input.joyActive) { joystick.baseX = 90; joystick.baseY = window.innerHeight - 110; }
   boostBtn.style.display = input.touch ? 'flex' : 'none';
   document.getElementById('muteBtn').textContent = 'Sound: ' + (muted ? 'off' : 'on') + KB('M');
