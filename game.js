@@ -209,8 +209,11 @@ const GL = (function () {
 })();
 const ctx = canvas.getContext('2d', { alpha: !!GL });   // an opaque canvas is cheaper, but with the GPU ground it must be see-through below the horizon
 let W = 0, H = 0, DPR = 1;
-/* Render quality ladder. The governor in frame() steps down when frames get slow and back up when there is headroom. */
-const QUALITY = [{ dpr: 2, rows: 1, spark: 1 }, { dpr: 1.5, rows: 1.3, spark: 0.6 }, { dpr: 1.25, rows: 1.6, spark: 0.35 }, { dpr: 1, rows: 2, spark: 0.2 }, { dpr: 0.8, rows: 2.6, spark: 0 }];
+/* Render quality ladder. The governor in tick() steps down when frames get slow and back up when there is headroom.
+   Effects go first and resolution last; it never drops below 1.25x, because a lower picture looks blurry. Phones are capped at PHONE_DPR. */
+const QUALITY = [{ dpr: 2, rows: 1, spark: 1 }, { dpr: 2, rows: 1.3, spark: 0.4 }, { dpr: 1.6, rows: 1.6, spark: 0.2 }, { dpr: 1.4, rows: 2, spark: 0.1 }, { dpr: 1.25, rows: 2.6, spark: 0 }];
+const PHONE_DPR = 1.5;
+let govProbe = null, govLockUntil = 0;
 let qLevel = 0, qBase = 0, govAvg = 0.0167, govT = 0, govUp = 0, lastRaw = 0, mmTick = 0;
 
 window.addEventListener('keydown', (e) => {
@@ -1455,6 +1458,7 @@ buildGround();
    the camera is repainted whenever the camera has moved a bit, and near rows are drawn from that instead. */
 const DET = { size: input.touch ? 1400 : 1500, scale: input.touch ? 1.0 : 1.3, cv: null, g: null, cx: 0, cy: 0, x0: 0, y0: 0, ok: false };
 function updateDetail() {
+  if (cam.zoom * DPR < GS * 1.3) { DET.ok = false; if (GL) GL.detOk = false; return; }
   if (!DET.cv) { DET.cv = document.createElement('canvas'); DET.cv.width = DET.cv.height = Math.round(DET.size * DET.scale); DET.g = DET.cv.getContext('2d'); }
   if (DET.ok && Math.abs(cam.x - DET.cx) < DET.size * 0.12 && Math.abs(cam.y - DET.cy) < DET.size * 0.12) return;
   DET.cx = cam.x; DET.cy = cam.y; DET.x0 = cam.x - DET.size / 2; DET.y0 = cam.y - DET.size / 2;
@@ -1990,9 +1994,10 @@ function drawMinimap() {
     if (c.isPlayer) { mctx.strokeStyle = '#fff'; mctx.lineWidth = 2; mctx.stroke(); }
   }
 }
+const dprFor = (q) => Math.min(window.devicePixelRatio || 1, QUALITY[q].dpr, input.touch ? PHONE_DPR : 2);
 function resize() {
   if (!resize.init) { resize.init = true; qBase = qLevel = input.touch ? 1 : 0; }   // phones start at a lower resolution
-  DPR = Math.min(window.devicePixelRatio || 1, QUALITY[qLevel].dpr);
+  DPR = dprFor(qLevel);
   W = Math.round(window.innerWidth * DPR); H = Math.round(window.innerHeight * DPR);
   canvas.width = W; canvas.height = H; if (GL) { GL.cv.width = W; GL.cv.height = H; }
   if (!input.joyActive) { joystick.baseX = 90; joystick.baseY = window.innerHeight - 110; }
@@ -2121,8 +2126,15 @@ function tick(now, draw) {
     govAvg += (raw - govAvg) * 0.06; govT += raw;
     if (govT > 1.5) {
       govT = 0;
-      if (govAvg > 0.027 && qLevel < QUALITY.length - 1) { qLevel++; govUp = 0; resize(); }
-      else if (govAvg < 0.0185 && qLevel > qBase) { if (++govUp >= 3) { govUp = 0; qLevel--; resize(); } }
+      if (govProbe) {                                            // judge the last step down once it has had time to show an effect
+        if (--govProbe.wait <= 0) {
+          if (govAvg > govProbe.before * 0.9) { qLevel = govProbe.from; govLockUntil = now + 120000; resize(); }   // no faster: keep the sharp picture
+          govProbe = null;
+        }
+      } else if (govAvg > 0.027 && qLevel < QUALITY.length - 1 && now > govLockUntil) {
+        if (dprFor(qLevel + 1) < dprFor(qLevel)) govProbe = { from: qLevel, before: govAvg, wait: 2 };
+        qLevel++; govUp = 0; resize();
+      } else if (govAvg < 0.0185 && qLevel > qBase) { if (++govUp >= 3) { govUp = 0; qLevel--; resize(); } }
       else govUp = 0;
     }
   }
