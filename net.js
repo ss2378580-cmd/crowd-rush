@@ -42,7 +42,7 @@ function loadSupabase() {
   });
 }
 mp.joinedAt = Date.now();
-const presenceInfo = () => ({ id: net.id, name: myName(), team: net.team, host: mp.isHost, color: skinColor(), kind: skinKind(), t: mp.joinedAt });
+const presenceInfo = () => ({ id: net.id, name: myName(), team: net.team, host: mp.isHost, color: skinColor(), kind: skinKind(), t: mp.joinedAt, map: save.map, level: save.level });
 const hostPresent = () => [...mp.players.values()].some((p) => p.host);
 function send(payload) { if (mp.ch) mp.ch.send({ type: 'broadcast', event: 'm', payload }); }
 
@@ -110,7 +110,7 @@ function mpFail(msg) {
 }
 function onPresence() {
   const st = mp.ch.presenceState(); mp.players.clear();
-  for (const k in st) { const m = st[k][0]; if (m && m.id) mp.players.set(m.id, { id: m.id, name: String(m.name || 'Guest').slice(0, 14), team: +m.team || 0, host: !!m.host, color: m.color || '#2f9bff', kind: KINDS.includes(m.kind) ? m.kind : 'citizen' }); }
+  for (const k in st) { const m = st[k][0]; if (m && m.id) mp.players.set(m.id, { id: m.id, name: String(m.name || 'Guest').slice(0, 14), team: +m.team || 0, host: !!m.host, color: m.color || '#2f9bff', kind: KINDS.includes(m.kind) ? m.kind : 'citizen', t: +m.t || 0, map: mapById(m.map).id, level: levelById(m.level).id }); }
   const seenNames = new Map();                      // two people with the same name become "Name", "Name 2"... so nobody is confused
   for (const p of [...mp.players.values()].sort((x, y) => (x.id < y.id ? -1 : 1))) { const k = p.name.toLowerCase(), c = seenNames.get(k) || 0; seenNames.set(k, c + 1); if (c) p.name = (p.name.slice(0, 11) + ' ' + (c + 1)).trim(); }
   const order = [...mp.players.values()].sort((x, y) => (+y.host - +x.host) || ((x.t || 0) - (y.t || 0)) || (x.id < y.id ? -1 : 1));   // host first, then by join time
@@ -163,6 +163,7 @@ const unb64 = (str) => { if (!str) return []; const s = atob(str), u8 = new Uint
 function crowdMetas() { return crowds.map((c) => ({ id: c.id, name: c.name, color: c.color, team: c.team, kind: c.kind })); }
 function hostStartMatch() {
   const roster = [...mp.players.values()];
+  setMap(save.map); curLevel = levelById(save.level);
   resetWorld(); net.mode = 'host'; net.events = []; mp.started = true; mp.ended = false; mp.lastFull = -99; mp.snapAcc = 0;
   const groups = new Map();
   for (const p of roster) { const key = p.team ? 't' + p.team : 'p' + p.id; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(p); }
@@ -187,7 +188,7 @@ function hostStartMatch() {
   game.timeLeft = MP.duration; game.state = 'playing';
   cam.x = player.leader.x; cam.y = player.leader.y; cam.zoom = input.touch ? CONFIG.camera.touchZoomMax : CONFIG.camera.zoomMax; updatePerspective();
   enterMatchUi(); feed('Match started! Teammates share a colour. Biggest team when time runs out wins.', '#ffffff', true);
-  send({ t: 'start', dur: MP.duration, crowds: crowdMetas() });
+  send({ t: 'start', dur: MP.duration, crowds: crowdMetas(), map: curMap.id });
 }
 /* Called whenever the room's member list changes during a match: add late joiners, drop people who left. */
 function hostSyncPlayers() {
@@ -203,7 +204,7 @@ function hostSyncPlayers() {
     if (!mp.absent.has(c.id)) mp.absent.set(c.id, game.time);
     if (game.time - mp.absent.get(c.id) > MP.dropGrace) { mp.absent.delete(c.id); dropCrowd(c); feed(c.name + ' left', '#ffffff'); }
   }
-  if (added) { mp.lastFull = -99; send({ t: 'start', dur: MP.duration, crowds: crowdMetas(), late: true }); }
+  if (added) { mp.lastFull = -99; send({ t: 'start', dur: MP.duration, crowds: crowdMetas(), map: curMap.id, late: true }); }
 }
 function dropCrowd(c) {
   if (c.alive) {
@@ -267,6 +268,7 @@ function netFinishMatch() {
 function clientStartMatch(m) {
   mp.snapAt = performance.now(); mp.warned = false;
   if (mp.started) { ensureCrowds(m.crowds); return; }
+  setMap(m.map);                                              // the host's map decides the layout
   resetWorld(); net.mode = 'client'; mp.started = true; mp.ended = false; pickups.length = 0; player = null;
   game.timeLeft = m.dur; game.state = 'playing'; ensureCrowds(m.crowds);
   player = crowdById(net.id); cam.x = cam.y = WORLD / 2; cam.zoom = input.touch ? CONFIG.camera.touchZoomMax : CONFIG.camera.zoomMax; updatePerspective();
@@ -427,6 +429,9 @@ function renderLobby() {
   $('lbTeams').innerHTML = TEAMS.map((t, i) => '<button class="tbtn' + (net.team === i ? ' on' : '') + '" data-t="' + i + '" style="' + (t.color ? 'border-color:' + t.color : '') + '">' + t.name + '</button>').join('');
   $('lbInvites').innerHTML = TEAMS.slice(1).map((t, i) => '<button class="btn inv" data-t="' + (i + 1) + '" style="border-color:' + t.color + '">Invite ' + t.name + '</button>').join('');
   $('lbHostBox').classList.toggle('hidden', !mp.isHost); $('lbWait').classList.toggle('hidden', mp.isHost);
+  $('lbMapPick').textContent = mapById(save.map).name; $('lbLvlPick').textContent = levelById(save.level).name;
+  const host = ps.find((p) => p.host);
+  $('lbWait').textContent = 'Waiting for the host to start...' + (host ? ' (' + mapById(host.map).name + ', ' + levelById(host.level).name + ' bots)' : '');
   $('lbBotsVal').textContent = mp.bots; $('lbCount').textContent = ps.length + (ps.length === 1 ? ' player' : ' players');
 }
 function netBackToLobby() { if (mp.isHost) send({ t: 'lobby' }); toLobbyView(); }
@@ -455,6 +460,9 @@ function initMultiplayerUi() {
   });
   $('lbInvites').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) copyText(inviteUrl(+b.dataset.t), () => flash(b, 'Copied!')); });
   $('lbTeams').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b || !mp.ch) return; net.team = +b.dataset.t; mp.ch.track(presenceInfo()); });
+  const hostPick = (key, list) => { save[key] = nextOf(list, save[key]); persist(); updateSkinUI(); renderLobby(); if (mp.ch) mp.ch.track(presenceInfo()); };
+  $('lbMapBtn').addEventListener('click', () => hostPick('map', MAPS));
+  $('lbLvlBtn').addEventListener('click', () => hostPick('level', LEVELS));
   $('lbBotsMinus').addEventListener('click', () => { mp.bots = Math.max(0, mp.bots - 1); renderLobby(); });
   $('lbBotsPlus').addEventListener('click', () => { mp.bots = Math.min(MP.maxBots, mp.bots + 1); renderLobby(); });
   $('lbStart').addEventListener('click', () => { if (mp.isHost) hostStartMatch(); });

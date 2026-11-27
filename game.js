@@ -147,6 +147,7 @@ const GL = (function () {
       'precision highp float;',
       'uniform sampler2D uBase; uniform sampler2D uDet;',
       'uniform vec2 uRes; uniform float uDpr, uYh, uSpan, uShx, uShy, uDp, uCamX, uCamY, uZoom, uWc, uKE, uMG, uGS, uSide, uDetOn, uDetSize, uDetScale, uWorld;',
+      'uniform vec3 uSea;',
       'uniform vec2 uDetOrg;',
       'out vec4 o;',
       'void main(){',
@@ -157,7 +158,7 @@ const GL = (function () {
       '  vec2 w = vec2(wx, wy);',
       '  vec3 col = texture(uBase, (w + uMG) * uGS / uSide).rgb;',
       '  vec2 ov = max(max(-w, w - vec2(uWorld)), vec2(0.0));',
-      '  col = mix(col, vec3(0.063, 0.204, 0.361), smoothstep(150.0, 450.0, max(ov.x, ov.y)) * (1.0 - smoothstep(0.25, 0.55, k)));   // far open sea: one calm colour, so the edge of the map texture never shows',
+      '  col = mix(col, uSea, smoothstep(150.0, 450.0, max(ov.x, ov.y)) * (1.0 - smoothstep(0.25, 0.55, k)));   // far open sea: one calm colour, so the edge of the map texture never shows',
       '  vec2 d = w - uDetOrg;',
       '  vec4 t = texture(uDet, d / uDetSize);',
       '  if (uDetOn > 0.5) {',
@@ -175,16 +176,18 @@ const GL = (function () {
     const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     const U = {};
-    ['uBase', 'uDet', 'uRes', 'uDpr', 'uYh', 'uSpan', 'uShx', 'uShy', 'uDp', 'uCamX', 'uCamY', 'uZoom', 'uWc', 'uKE', 'uMG', 'uGS', 'uSide', 'uDetOn', 'uDetSize', 'uDetScale', 'uDetOrg', 'uWorld'].forEach((n) => { U[n] = gl.getUniformLocation(prog, n); });
+    ['uBase', 'uDet', 'uRes', 'uDpr', 'uYh', 'uSpan', 'uShx', 'uShy', 'uDp', 'uCamX', 'uCamY', 'uZoom', 'uWc', 'uKE', 'uMG', 'uGS', 'uSide', 'uDetOn', 'uDetSize', 'uDetScale', 'uDetOrg', 'uWorld', 'uSea'].forEach((n) => { U[n] = gl.getUniformLocation(prog, n); });
     const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
     const mkTex = (unit) => { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
     const api = { cv: c, ready: false, lost: false, detOk: false };
     // a 1x1 placeholder keeps the detail sampler valid until the first detail window is uploaded
     const ph = mkTex(1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.uniform1i(U.uDet, 1);
+    let baseTex = null;
     api.setBase = (src) => {
       if (src.width > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('map texture too large for this GPU');
-      mkTex(0); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); gl.generateMipmap(gl.TEXTURE_2D);
+      if (!baseTex) baseTex = mkTex(0); else { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, baseTex); }   // reused when the map changes
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
       gl.uniform1i(U.uBase, 0); api.ready = true;
@@ -198,7 +201,7 @@ const GL = (function () {
       gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       gl.uniform2f(U.uRes, W, H); gl.uniform1f(U.uDpr, d.dpr); gl.uniform1f(U.uYh, d.yh); gl.uniform1f(U.uSpan, d.span); gl.uniform1f(U.uShx, d.shx); gl.uniform1f(U.uShy, d.shy);
       gl.uniform1f(U.uDp, d.Dp); gl.uniform1f(U.uCamX, d.cx); gl.uniform1f(U.uCamY, d.cy); gl.uniform1f(U.uZoom, d.zoom); gl.uniform1f(U.uWc, d.Wc); gl.uniform1f(U.uKE, d.kE);
-      gl.uniform1f(U.uWorld, WORLD); gl.uniform1f(U.uMG, d.MG); gl.uniform1f(U.uGS, d.GS); gl.uniform1f(U.uSide, d.side);
+      gl.uniform1f(U.uWorld, WORLD); gl.uniform3f(U.uSea, d.sea[0] / 255, d.sea[1] / 255, d.sea[2] / 255); gl.uniform1f(U.uMG, d.MG); gl.uniform1f(U.uGS, d.GS); gl.uniform1f(U.uSide, d.side);
       gl.uniform1f(U.uDetOn, api.detOk ? 1 : 0); gl.uniform1f(U.uDetSize, d.detSize); gl.uniform1f(U.uDetScale, d.detScale); gl.uniform2f(U.uDetOrg, d.detX, d.detY);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
@@ -356,7 +359,7 @@ const game = { state: 'menu', time: 0, timeLeft: CONFIG.round.seconds, shake: 0,
 let crowds = [];
 let player = null;
 const cam = { kS: 0.6, kE: 0.28, px: -9999, py: 0, x: WORLD / 2, y: WORLD / 2, zoom: 1, shx: 0, shy: 0, Wc: 1280, Hc: 720, yh: 144, yf: 504, Dp: 600, dyN: 1500, dyS: 400 };
-let save = { best: 0, wins: 0, skin: 0, coins: 0, name: '', owned: null, up: { head: 0, magnet: 0, boost: 0 } };
+let save = { best: 0, wins: 0, skin: 0, coins: 0, name: '', map: 'night', level: 'normal', owned: null, up: { head: 0, magnet: 0, boost: 0 } };
 try { const s = JSON.parse(localStorage.getItem('crowdrush.v1')); if (s) save = Object.assign(save, s); } catch (e) { /* storage unavailable */ }
 if (!Array.isArray(save.owned)) {              // first run with the shop: keep skins earned under the old unlock rules
   const legacy = { Crimson: save.best >= 30, Lime: save.best >= 75, Violet: save.wins >= 1, Gold: save.best >= 300, Rose: save.wins >= 3 };
@@ -375,6 +378,31 @@ const inView = (x, y, m) => {
 /* ---------------------------------------------------------------------
    WORLD - city map background, civilians
    --------------------------------------------------------------------- */
+/* MAPS: same size and road grid, different look and layout. 'night' is the original city. */
+const MAPS = [
+  { id: 'night', name: 'Night City', buildingChance: CONFIG.world.buildingChance, variants: null,
+    sky: ['#070c22', '#1b3260'], horizon: '#5b7db8', fog: '#2a4470', stars: true, orb: ['#eef4ff', 'rgba(200,220,255,0.5)'], cloud: 'rgba(190,210,245,0.13)',
+    skyline: ['#050a18', 0.6], skyLights: 'rgba(255,230,160,0.45)', asphalt: '#272d3a', water: ['#35bfc9', '#10345c'], lamps: true, tint: null, roofMix: null, tree: ['#1f5c36', '#86e29d', '#3f9e5c', '#23653f'], snow: false },
+  { id: 'day', name: 'Sunny Park', buildingChance: 0.14, variants: [0, 0, 0, 1, 2, 2, 3],
+    sky: ['#2f7fd8', '#6fb6ee'], horizon: '#d9f1ff', fog: '#9fcdec', stars: false, orb: ['#fff4b0', 'rgba(255,240,170,0.75)'], cloud: 'rgba(255,255,255,0.75)',
+    skyline: ['#3d6f9c', 0.55], skyLights: null, asphalt: '#4b5362', water: ['#52e0d4', '#2680bd'], lamps: false, tint: 'rgba(255,248,214,0.12)', roofMix: null, tree: ['#2c7a34', '#b4f07a', '#58b848', '#2f8038'], snow: false },
+  { id: 'snow', name: 'Snow Town', buildingChance: 0.3, variants: null,
+    sky: ['#41506e', '#8393b2'], horizon: '#dfe8f6', fog: '#a9b8d3', stars: false, orb: ['#ffffff', 'rgba(255,255,255,0.35)'], cloud: 'rgba(235,242,255,0.5)',
+    skyline: ['#38455f', 0.5], skyLights: 'rgba(255,225,150,0.55)', asphalt: '#59637a', water: ['#a5d8e6', '#3a6488'], lamps: true, tint: 'rgba(238,245,255,0.66)', roofMix: ['#ffffff', 0.72], tree: ['#6f8fa0', '#ffffff', '#cfe4ee', '#7fa3b6'], snow: true },
+  { id: 'desert', name: 'Desert Downtown', buildingChance: 0.52, variants: [1, 3, 3, 1, 2, 0],
+    sky: ['#2c1a4d', '#a8426a'], horizon: '#ffb673', fog: '#a9606a', stars: true, orb: ['#ffd27a', 'rgba(255,170,90,0.65)'], cloud: 'rgba(255,190,150,0.3)',
+    skyline: ['#2a1130', 0.62], skyLights: 'rgba(255,214,130,0.5)', asphalt: '#46393a', water: ['#46b9ae', '#27486b'], lamps: true, tint: 'rgba(222,150,70,0.42)', roofMix: ['#e8a35c', 0.28], tree: ['#4d5a22', '#d6d874', '#93a03c', '#5f6c28'], snow: false },
+];
+/* DIFFICULTY: only changes the bots (and the coins you earn). 'Normal' is the original tuning. */
+const LEVELS = [
+  { id: 'easy', name: 'Easy', bots: -2, speed: 0.9, aggr: 0.55, sight: 0.85, grace: 2, think: 1.35, start: [1, 2], coins: 0.75 },
+  { id: 'normal', name: 'Normal', bots: 0, speed: 1, aggr: 1, sight: 1, grace: 1, think: 1, start: null, coins: 1 },
+  { id: 'hard', name: 'Hard', bots: 2, speed: 1.12, aggr: 1.4, sight: 1.25, grace: 0.5, think: 0.7, start: [4, 9], coins: 1.5 },
+];
+let curMap = MAPS[0], curLevel = LEVELS[1];
+const mapById = (id) => MAPS.find((m) => m.id === id) || MAPS[0];
+const levelById = (id) => LEVELS.find((l) => l.id === id) || LEVELS[1];
+
 /* Solid buildings: some city blocks are 3D towers nobody can walk through. */
 const BSTEP = CONFIG.world.blockSize + CONFIG.world.road, BN = Math.floor(WORLD / BSTEP);
 function blockHash(gx, gy) { let h = (Math.imul(gx + 11, 374761393) + Math.imul(gy + 7, 668265263)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return (h ^ (h >>> 16)) >>> 0; }
@@ -382,7 +410,7 @@ function blockHash(gx, gy) { let h = (Math.imul(gx + 11, 374761393) + Math.imul(
 function buildingAt(gx, gy) {
   if (gx < 0 || gy < 0 || gx >= BN || gy >= BN || (gx === BN >> 1 && gy === BN >> 1)) return -1;
   const h = blockHash(gx, gy);
-  return (h % 100) < CONFIG.world.buildingChance * 100 ? (h >>> 8) % 4 : -1;
+  return (h % 100) < curMap.buildingChance * 100 ? (h >>> 8) % 4 : -1;
 }
 /* Circle-vs-footprint push-out for any unit. Cheap: checks only the 1-4 blocks the circle overlaps. */
 function resolveBuildings(u) {
@@ -520,7 +548,7 @@ function makeCrowd(name, color, x, y, isPlayer, followers, opts) {
     name, color, isPlayer, alive: true, leader: L, units: [], angle: rnd(0, TAU), targetAngle: 0,
     boost: CONFIG.boost.max, boostLock: false, boosting: false, speed: 0, kills: 0,
     count: 1, fx: {}, trail: new Float32Array(CONFIG.flock.trailLen * 2), trailHead: 0,
-    ai: { timer: Math.random(), tx: x, ty: y, boost: false, chaseUntil: 0, chase: null, aggression: rnd(CONFIG.bots.aggressionMin, CONFIG.bots.aggressionMax) },
+    ai: { timer: Math.random(), tx: x, ty: y, boost: false, chaseUntil: 0, chase: null, aggression: rnd(CONFIG.bots.aggressionMin, CONFIG.bots.aggressionMax) * curLevel.aggr },
   };
   c.targetAngle = c.angle; c.inAngle = c.angle; L.crowd = c;
   // pre-fill the breadcrumb trail behind the leader so followers spawn in a line
@@ -659,7 +687,7 @@ function updateLeader(c, dt) {
   else if (!c.boosting) c.boost = Math.min(B.max, c.boost + B.regen * (c.isPlayer && net.mode === 'solo' ? 1 + 0.35 * upLevel('boost') : 1) * dt);
 
   const sizeMul = Math.max(S.minSizeSpeed, 1 - crowdSize(c) * S.sizeSlowPerUnit);
-  const diffMul = c.isPlayer || c.remote ? 1 : CONFIG.bots.speedMult * (1 + difficulty() * 0.25);
+  const diffMul = c.isPlayer || c.remote ? 1 : CONFIG.bots.speedMult * curLevel.speed * (1 + difficulty() * 0.25);
   c.speed = S.leader * sizeMul * diffMul * (c.boosting ? S.boostMult : 1);
   L.vx = Math.cos(c.angle) * c.speed; L.vy = Math.sin(c.angle) * c.speed; // always moving
   L.x = clamp(L.x + L.vx * dt, 12, WORLD - 12); L.y = clamp(L.y + L.vy * dt, 12, WORLD - 12);
@@ -724,7 +752,7 @@ function bestNeutralTarget(x, y, R, avoid) {
    Boost is spent only when it will matter. */
 function botThink(c) {
   const B = CONFIG.bots, A = c.ai, L = c.leader, sz = crowdSize(c), diff = difficulty();
-  const sight = B.sight * (1 + diff);
+  const sight = B.sight * curLevel.sight * (1 + diff);
   let fx = 0, fy = 0, threat = null, td = Infinity;
   const preys = [];
   for (let i = 0; i < crowds.length; i++) {
@@ -735,7 +763,7 @@ function botThink(c) {
       const danger = Math.min(3, os / sz) * (1 - d / sight);
       fx += (L.x - o.leader.x) / d * danger; fy += (L.y - o.leader.y) / d * danger;
       if (d < td) { td = d; threat = o; }
-    } else if (sz > os * B.chaseRatio && game.time > B.graceSeconds) preys.push({ o, d, os });
+    } else if (sz > os * B.chaseRatio && game.time > B.graceSeconds * curLevel.grace) preys.push({ o, d, os });
   }
   A.boost = false;
   const fleeDist = threat ? 150 + Math.min(260, Math.sqrt(crowdSize(threat)) * 12) : 0;
@@ -778,7 +806,7 @@ function botThink(c) {
 }
 function updateBot(c, dt) {
   c.ai.timer -= dt;
-  if (c.ai.timer <= 0) { c.ai.timer = CONFIG.bots.thinkInterval * rnd(0.8, 1.3); botThink(c); }
+  if (c.ai.timer <= 0) { c.ai.timer = CONFIG.bots.thinkInterval * curLevel.think * rnd(0.8, 1.3); botThink(c); }
 }
 
 /* ---------------------------------------------------------------------
@@ -1332,8 +1360,8 @@ function drawJoystick() {
    k for a world point south(+)/north(-) of the camera focus:  k = Dp / (Dp - dy)
    --------------------------------------------------------------------- */
 const BPAL = [{ wall: '#3b6ea5', roof: '#6b9bd2' }, { wall: '#a5473b', roof: '#cf7466' }, { wall: '#b9a577', roof: '#e3d3a9' }, { wall: '#2f8f8a', roof: '#5cc0ba' }];
-const HORIZON = '#5b7db8';                                // warm-ish glow right at the horizon
-const FOG = '#2a4470';                                   // the haze colour the distance fades into (also the horizon colour)
+let HORIZON = MAPS[0].horizon;                            // warm-ish glow right at the horizon
+let FOG = MAPS[0].fog;                                    // the haze colour the distance fades into (also the horizon colour)
 const _pp = { k: 0, s: 0, x: 0, y: 0 };
 
 /* Recomputes the projection constants. Dp scales with 1/zoom so zooming out also lets you see further. */
@@ -1376,7 +1404,7 @@ function paintGround(g, rect) {
   const rr = (d, r) => { g.beginPath(); g.roundRect(-d, -d, WORLD + 2 * d, WORLD + 2 * d, r); };
   if (edge) {
   // water: turquoise shallows near the beach, deep blue further out
-  for (let d = MG + 80; d >= 0; d -= 30) { g.fillStyle = mixHex('#35bfc9', '#10345c', Math.pow(Math.min(1, d / 540), 0.65)); rr(d, 90 + d * 0.4); g.fill(); }
+  for (let d = MG + 80; d >= 0; d -= 30) { g.fillStyle = mixHex(curMap.water[0], curMap.water[1], Math.pow(Math.min(1, d / 540), 0.65)); rr(d, 90 + d * 0.4); g.fill(); }
   // beach: dark wet sand, then dry sand, with a few speckles
   g.fillStyle = '#bfa974'; rr(132, 80); g.fill();
   g.fillStyle = '#e9d6a0'; rr(118, 74); g.fill();
@@ -1388,10 +1416,13 @@ function paintGround(g, rect) {
   g.fillStyle = '#aab2c3'; rr(34, 24); g.fill();
   g.fillStyle = '#c9d0de'; rr(28, 20); g.fill();
   }
-  g.fillStyle = '#272d3a'; g.fillRect(0, 0, WORLD, WORLD);
+  g.fillStyle = curMap.asphalt; g.fillRect(0, 0, WORLD, WORLD);
   const { road, blockSize } = CONFIG.world, step = blockSize + road;
   for (let gy = 0; gy < BN; gy++) for (let gx = 0; gx < BN; gx++)
-    if (vis(gx * step, gy * step, gx * step + step, gy * step + step)) g.drawImage(blockSprites[buildingAt(gx, gy) >= 0 ? 4 : blockVariant(gx, gy)], gx * step + road / 2, gy * step + road / 2, blockSize, blockSize);
+    if (vis(gx * step, gy * step, gx * step + step, gy * step + step)) {
+      g.drawImage(blockSprites[buildingAt(gx, gy) >= 0 ? 4 : blockVariant(gx, gy)], gx * step + road / 2, gy * step + road / 2, blockSize, blockSize);
+      if (curMap.tint) { g.fillStyle = curMap.tint; g.beginPath(); g.roundRect(gx * step + road / 2, gy * step + road / 2, blockSize, blockSize, 34); g.fill(); }   // snow / sand / sunshine
+    }
   // road markings: white edge lines, yellow centre dashes (broken at junctions) and zebra crossings
   const R2 = road / 2;
   for (let i = 1; i < BN; i++) for (let j = 0; j < BN; j++) {
@@ -1546,9 +1577,9 @@ function drawWater() {
 }
 
 /* 3D STREET FURNITURE: trees, football goals and market stalls stand up from the ground, and sidewalks have a raised curb. */
-function blockVariant(gx, gy) { return (gx * 7 + gy * 13 + ((gx * gy) % 3)) & 3; }
+function blockVariant(gx, gy) { const v = curMap.variants; return v ? v[(blockHash(gx, gy) >>> 12) % v.length] : (gx * 7 + gy * 13 + ((gx * gy) % 3)) & 3; }
 const props = [];
-(function buildProps() {
+function buildProps() {
   const { road, blockSize: S } = CONFIG.world, h = road / 2, s = S - 24, cols = ['#e4572e', '#f3a712', '#29a3a3', '#a24bcf', '#4f9d2d', '#d94f8a'];
   for (let gy = 0; gy < BN; gy++) for (let gx = 0; gx < BN; gx++) {
     if (buildingAt(gx, gy) >= 0) continue;
@@ -1560,7 +1591,7 @@ const props = [];
       const l = L + 14 + c * 84, t = T + 18 + r * 58; props.push({ type: 'stall', l, t, r: l + 72, b: t + 34, col: cols[(r * 2 + c) % 6], x: l + 36, y: t + 34 });
     }
   }
-})();
+}
 
 let treeSpr = null;
 function getTreeSprite() {
@@ -1568,9 +1599,9 @@ function getTreeSprite() {
   const K = 3, cv = document.createElement('canvas'); cv.width = 40 * K; cv.height = 52 * K;
   const g = cv.getContext('2d'); g.scale(K, K); g.translate(20, 52);
   g.fillStyle = '#6b4a2b'; g.fillRect(-2.6, -20, 5.2, 20);                                      // trunk
-  g.fillStyle = '#1f5c36'; g.beginPath(); g.arc(1.5, -29, 18, 0, TAU); g.fill();                  // shaded back of the crown
+  g.fillStyle = curMap.tree[0]; g.beginPath(); g.arc(1.5, -29, 18, 0, TAU); g.fill();                  // shaded back of the crown
   const gr = g.createRadialGradient(-6, -40, 2, 0, -32, 18.9);
-  gr.addColorStop(0, '#86e29d'); gr.addColorStop(0.5, '#3f9e5c'); gr.addColorStop(1, '#23653f');
+  gr.addColorStop(0, curMap.tree[1]); gr.addColorStop(0.5, curMap.tree[2]); gr.addColorStop(1, curMap.tree[3]);
   g.fillStyle = gr; g.beginPath(); g.arc(0, -32, 18, 0, TAU); g.fill();
   return (treeSpr = cv);
 }
@@ -1666,20 +1697,21 @@ let skylineW = 0;
 for (let i = 0; i < 90; i++) { const w = 16 + Math.random() * 38; skyline.push({ x: skylineW, w, h: 8 + Math.random() * 30, lit: Math.random() < 0.5 }); skylineW += w + 2; }
 function drawSky() {
   const Wc = cam.Wc, yh = cam.yh, t = game.time; if (yh < 6) return;
-  const sky = ctx.createLinearGradient(0, 0, 0, yh + 2); sky.addColorStop(0, '#070c22'); sky.addColorStop(0.5, '#1b3260'); sky.addColorStop(1, HORIZON);
+  const sky = ctx.createLinearGradient(0, 0, 0, yh + 2); sky.addColorStop(0, curMap.sky[0]); sky.addColorStop(0.5, curMap.sky[1]); sky.addColorStop(1, HORIZON);
   ctx.fillStyle = sky; ctx.fillRect(0, 0, Wc, yh + 2);
   ctx.fillStyle = '#fff';
-  for (let i = 0; i < stars.length; i++) { const s = stars[i]; ctx.globalAlpha = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 1.4 + s.p)); ctx.fillRect(s.x * Wc, s.y * yh * 0.85, s.r, s.r); }
+  for (let i = 0; curMap.stars && i < stars.length; i++) { const s = stars[i]; ctx.globalAlpha = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 1.4 + s.p)); ctx.fillRect(s.x * Wc, s.y * yh * 0.85, s.r, s.r); }
   const mx = Wc * 0.8, my = yh * 0.4, mr = Math.min(16, yh * 0.13);
-  const glow = ctx.createRadialGradient(mx, my, mr * 0.5, mx, my, mr * 5); glow.addColorStop(0, 'rgba(200,220,255,0.5)'); glow.addColorStop(1, 'rgba(200,220,255,0)');
+  const glow = ctx.createRadialGradient(mx, my, mr * 0.5, mx, my, mr * 5); glow.addColorStop(0, curMap.orb[1]); glow.addColorStop(1, curMap.orb[1].replace(/[\d.]+\)$/, '0)'));
   ctx.globalAlpha = 1; ctx.fillStyle = glow; ctx.fillRect(mx - mr * 5, my - mr * 5, mr * 10, mr * 10);
-  ctx.fillStyle = '#eef4ff'; ctx.beginPath(); ctx.arc(mx, my, mr, 0, TAU); ctx.fill();
-  ctx.fillStyle = 'rgba(190,210,245,0.13)';                                                   // slow clouds
+  ctx.fillStyle = curMap.orb[0]; ctx.beginPath(); ctx.arc(mx, my, mr, 0, TAU); ctx.fill();
+  ctx.fillStyle = curMap.cloud;                                                               // slow clouds
   for (let i = 0; i < clouds.length; i++) { const c = clouds[i], x = ((c.x * Wc + t * c.sp) % (Wc + 300)) - 150, y = c.y * yh; ctx.beginPath(); ctx.ellipse(x, y, c.w, 7, 0, 0, TAU); ctx.ellipse(x - c.w * 0.4, y + 3, c.w * 0.6, 6, 0, 0, TAU); ctx.ellipse(x + c.w * 0.45, y + 2, c.w * 0.55, 5, 0, 0, TAU); ctx.fill(); }
   const ox = -((cam.x * 0.04) % skylineW), sc = Math.min(1, yh / 90) + 0.35;                    // far skyline, sliding with the camera
-  ctx.fillStyle = mixC(HORIZON, '#050a18', 0.6);
+  ctx.fillStyle = mixC(HORIZON, curMap.skyline[0], curMap.skyline[1]);
   for (let rep = 0; rep < 3; rep++) for (let i = 0; i < skyline.length; i++) { const b = skyline[i], x = ox + b.x + rep * skylineW; if (x > Wc) break; if (x + b.w < 0) continue; ctx.fillRect(x, yh - b.h * sc, b.w, b.h * sc + 1); }
-  ctx.fillStyle = 'rgba(255,230,160,0.45)';
+  if (!curMap.skyLights) return;
+  ctx.fillStyle = curMap.skyLights;
   for (let rep = 0; rep < 3; rep++) for (let i = 0; i < skyline.length; i += 2) { const b = skyline[i]; if (!b.lit) continue; const x = ox + b.x + rep * skylineW; if (x > Wc) break; if (x + b.w < 0) continue; ctx.fillRect(x + 4, yh - b.h * sc + 4, 2, 2); ctx.fillRect(x + b.w - 7, yh - b.h * sc + 9, 2, 2); }
 }
 function drawGround() {
@@ -1690,8 +1722,8 @@ function drawGround() {
   const useGL = GL && GL.ready && !GL.lost;
   if (useGL) {
     ctx.clearRect(0, yh, Wc, Hc - yh);                                         // the street map shows through from the canvas behind
-    GL.draw(W, H, { dpr: DPR, yh, span: yf - yh, shx: cam.shx, shy: cam.shy, Dp, cx: cam.x, cy: cam.y, zoom: cam.zoom, Wc, kE: cam.kE, MG, GS, side: groundCv.width, detSize: DET.size, detScale: DET.scale, detX: DET.x0, detY: DET.y0 });
-  } else { ctx.fillStyle = '#10345c'; ctx.fillRect(0, yh, Wc, Hc - yh); }
+    GL.draw(W, H, { dpr: DPR, yh, span: yf - yh, shx: cam.shx, shy: cam.shy, Dp, cx: cam.x, cy: cam.y, zoom: cam.zoom, Wc, kE: cam.kE, MG, GS, side: groundCv.width, detSize: DET.size, detScale: DET.scale, detX: DET.x0, detY: DET.y0, sea: toRGB(curMap.water[1]) });
+  } else { ctx.fillStyle = curMap.water[1]; ctx.fillRect(0, yh, Wc, Hc - yh); }
   let y = useGL ? Hc : Math.floor(yFarRow * DPR) / DPR;                                 // rows above this are completely hidden by fog
   while (y < Hc) {                                                         // thin strips (whole device pixels, so no seams); far rows are fogged so they can be coarser
     const k = (y - yh) / (yf - yh), step = Math.max(1, Math.round(rowsMul)) / DPR;   // 1 device pixel per strip at full quality: a taller strip shows as a staircase on every slanted road edge
@@ -1785,7 +1817,7 @@ function drawBuilding(gx, gy, kind) {
   ctx.drawImage(bs.cv, 0, B * K, B * K, H * K, xlf, yTf, xrf - xlf, yGf - yTf);   // front wall with windows
   // roof
   _R.xlf = xlf; _R.xrf = xrf; _R.xlb = xlb; _R.xrb = xrb; _R.yTf = yTf; _R.yTb = yTb;
-  roofQuad(0, 0, 1, 1); ctx.fillStyle = pal.roof; ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2; ctx.stroke();
+  roofQuad(0, 0, 1, 1); ctx.fillStyle = roofCols[kind]; ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2; ctx.stroke();
   roofQuad(0.07, 0.07, 0.93, 0.93); ctx.fillStyle = 'rgba(0,0,0,0.12)'; ctx.fill();
   for (let i = 0; i < ROOF_UNITS.length; i++) {
     const r = ROOF_UNITS[i], u = r[0], v = r[1], du = r[2], dv = r[3];
@@ -1797,10 +1829,10 @@ function drawBuilding(gx, gy, kind) {
 
 const tagWidth = new Map();            // measureText is slow: remember label widths
 /* STREET LAMPS at every junction corner. */
-(function addLamps() {
+function addLamps() {
   const o = CONFIG.world.road / 2 + 6;
   for (let i = 1; i < BN; i++) for (let j = 1; j < BN; j++) for (const [dx, dy] of [[-o, -o], [o, -o], [-o, o], [o, o]]) props.push({ type: 'lamp', x: i * BSTEP + dx, y: j * BSTEP + dy });
-})();
+}
 let _glow = null;
 function getGlow() {
   if (_glow) return _glow;
@@ -1817,7 +1849,7 @@ function drawLamp(p) {
   ctx.fillStyle = '#a3acbf'; ctx.fillRect(x - 1.3 * s, by - 40 * s, 2.6 * s, 38 * s);                  // pole
   ctx.fillStyle = '#7e889c'; ctx.fillRect(x - 5 * s, by - 43.5 * s, 10 * s, 4 * s);                     // lamp head
   ctx.fillStyle = '#ffeab0'; ctx.beginPath(); ctx.ellipse(x, by - 39.2 * s, 4.4 * s, 2 * s, 0, 0, TAU); ctx.fill();
-  if (qLevel < 2 && _pp.k > 0.3) {                                                                    // glow in the air (+ a pool of light on the road for the nearer lamps)
+  if (curMap.lamps && qLevel < 2 && _pp.k > 0.3) {                                                                    // glow in the air (+ a pool of light on the road for the nearer lamps)
     const r = 40 * s;
     ctx.globalAlpha = 0.5 * fa; ctx.drawImage(getGlow(), x - r, by - 39 * s - r, 2 * r, 2 * r);
     if (qLevel < 1 && _pp.k > 0.55) { const rw = r * 1.5, rh = rw * CONFIG.camera.tilt * _pp.k; ctx.globalAlpha = 0.2 * fa; ctx.drawImage(getGlow(), x - rw, by - rh, 2 * rw, 2 * rh); }
@@ -1842,14 +1874,37 @@ function drawShadows() {
 const drawList = [];
 /* One reusable draw-list entry per building and prop, so nothing is allocated per frame. */
 const bldItems = [];
-(function () {
+function buildScenery() {
+  props.length = 0; bldItems.length = 0; buildProps(); addLamps();
   const { road, blockSize: S, buildingInset: I } = CONFIG.world;
   for (let gy = 0; gy < BN; gy++) for (let gx = 0; gx < BN; gx++) {
     const kind = buildingAt(gx, gy); if (kind < 0) continue;
     bldItems.push({ y: gy * BSTEP + road / 2 + S - I, bld: true, gx, gy, kind, cx: gx * BSTEP + road / 2 + S / 2, cy: gy * BSTEP + road / 2 + S / 2 });
   }
   for (let i = 0; i < props.length; i++) props[i].prop = props[i];
-})();
+}
+buildScenery();
+let roofCols = BPAL.map((p) => p.roof);
+/* Switch the whole world to another map: layout, ground texture, scenery and colours. */
+function setMap(id) {
+  const m = mapById(id); if (m === curMap) return;
+  curMap = m; HORIZON = m.horizon; FOG = m.fog; treeSpr = null;
+  roofCols = BPAL.map((p) => (m.roofMix ? mixC(p.roof, m.roofMix[0], m.roofMix[1]) : p.roof));
+  buildGround(); DET.ok = false; if (GL) GL.detOk = false;
+  buildScenery();
+}
+/* Falling snow (screen space, cheap squares; fewer flakes on phones and at low quality). */
+const flakes = Array.from({ length: 150 }, () => ({ x: Math.random(), y: Math.random(), s: 1.5 + Math.random() * 2.5, v: 0.05 + Math.random() * 0.09, p: Math.random() * TAU }));
+function drawWeather() {
+  if (!curMap.snow) return;
+  const n = Math.min(input.touch ? 60 : 150, Math.round(40 + 110 * QUALITY[qLevel].spark)), t = game.time;
+  ctx.fillStyle = '#ffffff'; ctx.globalAlpha = 0.8;
+  for (let i = 0; i < n; i++) {
+    const f = flakes[i], x = f.x * cam.Wc + Math.sin(t * 0.9 + f.p) * 18, y = ((f.y + t * f.v) % 1) * cam.Hc;
+    ctx.fillRect(x, y, f.s, f.s);
+  }
+  ctx.globalAlpha = 1;
+}
 function render() {
   if (!(window.innerWidth > 20 && window.innerHeight > 20)) return;
   _sfBudget = input.touch ? 8 : 14;     // hidden / minimised window: nothing to draw
@@ -1948,6 +2003,7 @@ function render() {
   }
 
   drawEdgeArrows();
+  drawWeather();
   drawJoystick();
   if ((mmTick++ % 3) === 0) drawMinimap();                  // the minimap only needs ~20 updates a second
 }
@@ -2068,18 +2124,19 @@ function endRound(win, reason) {
   const size = Math.max(game.peak, 0);
   if (size > save.best) save.best = size;
   if (win) save.wins++;
-  const E = CONFIG.economy, earned = win ? E.winCoins + Math.floor(size / 5) : Math.floor(size / E.loseDivisor);
+  const E = CONFIG.economy, earned = Math.round((win ? E.winCoins + Math.floor(size / 5) : Math.floor(size / E.loseDivisor)) * curLevel.coins);
   save.coins += earned; persist();
   win ? sfxWin() : sfxLose();
-  showOverlay(win ? 'Victory!' : 'Eliminated', reason + '\nPeak crowd: ' + size + '\n+' + earned + ' coins' + (win ? ' for winning!' : '') + ' (total ' + save.coins + ')', 'Play again');
+  showOverlay(win ? 'Victory!' : 'Eliminated', reason + '\n' + curMap.name + ' - ' + curLevel.name + '\nPeak crowd: ' + size + '\n+' + earned + ' coins' + (win ? ' for winning!' : '') + ' (total ' + save.coins + ')', 'Play again');
   el.hint.textContent = 'Press R, Enter or Space to restart instantly';
 }
 
 /* ---------------------------------------------------------------------
    GAME LOOP
    --------------------------------------------------------------------- */
-function startGame() {
-  initAudio(); mobileSetup();
+function startGame(preview) {
+  if (preview !== true) { initAudio(); mobileSetup(); }
+  setMap(save.map); curLevel = levelById(save.level);
   // wipe pools
   for (let i = 0; i < units.length; i++) { const u = units[i]; if (u.active) { u.active = false; u.crowd = null; freeUnits.push(u); } }
   for (let i = 0; i < particles.length; i++) particles[i].on = false;
@@ -2090,11 +2147,12 @@ function startGame() {
   player = makeCrowd(save.name || P.name, skinColor(), WORLD / 2 + rnd(-200, 200), WORLD / 2 + rnd(-200, 200), true, P.startFollowers + 2 * upLevel('head'), { kind: skinKind() });
   // bots: spread out on a jittered ring so nobody spawns on top of the player
   const hues = shuffle(CONFIG.botHues.slice()), names = shuffle(CONFIG.names.slice());
-  for (let i = 0; i < CONFIG.bots.count; i++) {
-    const a = (i / CONFIG.bots.count) * TAU + rnd(-0.2, 0.2), r = rnd(0.28, 0.42) * WORLD;
+  const botCount = CONFIG.bots.count + curLevel.bots, startRange = curLevel.start || [CONFIG.bots.startMin, CONFIG.bots.startMax];
+  for (let i = 0; i < botCount; i++) {
+    const a = (i / botCount) * TAU + rnd(-0.2, 0.2), r = rnd(0.28, 0.42) * WORLD;
     const bx = clamp(WORLD / 2 + Math.cos(a) * r, 150, WORLD - 150), by = clamp(WORLD / 2 + Math.sin(a) * r, 150, WORLD - 150);
     const c = makeCrowd(names[i % names.length], 'hsl(' + hues[i % hues.length] + ',75%,55%)', bx, by, false,
-      Math.round(rnd(CONFIG.bots.startMin, CONFIG.bots.startMax)));
+      Math.round(rnd(startRange[0], startRange[1])));
     c.ai.tx = bx; c.ai.ty = by;
   }
   while (countNeutrals() < CONFIG.civilians.count) spawnCivilianGroup(false);
@@ -2195,6 +2253,9 @@ function updateSkinUI() {
   const sk = CONFIG.skins[save.skin] && skinOwned(save.skin) ? CONFIG.skins[save.skin] : CONFIG.skins[0];
   skinSw.style.background = sk.color; skinName.textContent = sk.name + ' ' + KIND_LABEL[sk.kind];
   coinChip.textContent = 'Coins: ' + save.coins;
+  const lv = levelById(save.level);
+  document.getElementById('mapPick').textContent = mapById(save.map).name;
+  document.getElementById('lvlPick').textContent = lv.name + (lv.coins > 1 ? ' (x' + lv.coins + ' coins)' : '');
   const chips = document.getElementById('statChips');
   if (chips) chips.innerHTML = '<span class="chip2">Best <b>' + save.best + '</b></span><span class="chip2">Wins <b>' + save.wins + '</b></span><span class="chip2 coin">Coins <b>' + save.coins + '</b></span>';
 }
@@ -2203,6 +2264,11 @@ function cycleSkin(dir) {                                          // the arrows
   for (let t = 0; t < n; t++) { i = (i + dir + n) % n; if (skinOwned(i)) { save.skin = i; break; } }
   persist(); updateSkinUI();
 }
+/* Map and level buttons: each tap moves to the next one and rebuilds the world behind the menu as a preview. */
+const nextOf = (list, id) => list[(list.findIndex((x) => x.id === id) + 1) % list.length].id;
+function previewWorld() { persist(); startGame(true); game.state = 'menu'; el.overlay.classList.remove('hidden'); el.hint.textContent = 'Enter / Space to start'; }
+document.getElementById('mapBtn').addEventListener('click', (e) => { save.map = nextOf(MAPS, save.map); e.currentTarget.blur(); previewWorld(); });
+document.getElementById('lvlBtn').addEventListener('click', (e) => { save.level = nextOf(LEVELS, save.level); e.currentTarget.blur(); previewWorld(); });
 document.getElementById('skinPrev').addEventListener('click', () => cycleSkin(-1));
 document.getElementById('skinNext').addEventListener('click', () => cycleSkin(1));
 

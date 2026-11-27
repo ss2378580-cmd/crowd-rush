@@ -187,6 +187,12 @@
   #ovHint { position: relative; margin-top: 12px; }
   #overlay.mpResult .menuBtns { display: block; } #overlay.mpResult #statChips { display: none; }
 
+  #pickRow { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .pick { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 7px 6px; min-width: 0; }
+  .pick small { font-size: 10px; letter-spacing: 2px; color: #9fb4d6; font-weight: 700; } .pick b { font-size: 13px; white-space: nowrap; }
+  #overlay.mpResult #pickRow { display: none; }
+  #lbPicks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 10px; }
+
   /* shop + lobby polish */
   #shopPanel h2, .mpPanel h2 { font-size: 26px; letter-spacing: -.5px; }
   .item { border-radius: 12px; padding: 9px 10px; margin: 5px 0; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); }
@@ -207,7 +213,7 @@
   body.touch #timer { font-size: 14px; padding: 2px 9px; }
   body.touch #panel { padding: 20px 18px 16px; }
   body.touch #ovTitle { font-size: 38px; }
-  @media (max-height: 460px) { body.touch #panel { padding: 12px 18px; } body.touch #ovTitle { font-size: 26px; } body.touch #skinRow, body.touch #statChips { margin-bottom: 8px; } body.touch #ovBtn { font-size: 18px; padding: 10px; } }
+  @media (max-height: 460px) { body.touch #panel { padding: 12px 18px; } body.touch #ovTitle { font-size: 26px; } body.touch #skinRow, body.touch #pickRow { margin-bottom: 6px; } body.touch #statChips, body.touch #ovHint { display: none; } body.touch #skinRow { padding: 4px 8px; } body.touch .pick { padding: 3px 6px; } body.touch #ovMsg { font-size: 12px; line-height: 1.35; margin-bottom: 6px; } body.touch #ovBtn { font-size: 18px; padding: 9px; } body.touch #shopBtn, body.touch #mpBtn { padding: 8px; } }
 </style>
 </head>
 <body>
@@ -260,6 +266,7 @@
   <h3>YOUR TEAM (teammates never fight each other)</h3><div id="lbTeams"></div>
   <h3>TEAM INVITE LINKS (friend joins already on that team)</h3><div id="lbInvites"></div>
   <div id="lbHostBox" class="hidden"><div class="botrow"><span>Bots to fill the map</span><button class="btn" id="lbBotsMinus">-</button><span id="lbBotsVal"></span><button class="btn" id="lbBotsPlus">+</button></div>
+    <div id="lbPicks"><button class="btn pick" id="lbMapBtn"><small>MAP</small><b id="lbMapPick"></b></button><button class="btn pick" id="lbLvlBtn"><small>BOT LEVEL</small><b id="lbLvlPick"></b></button></div>
     <button class="big" id="lbStart" style="width:100%">Start match</button></div>
   <div id="lbWait">Waiting for the host to start...</div>
   <button class="big alt" id="lbLeave" style="width:100%;margin-top:8px">Leave room</button>
@@ -272,12 +279,13 @@
     <div id="statChips"></div>
     <div id="skinRow"><button class="btn" id="skinPrev">&lt;</button><span id="skinSw"></span><span id="skinName"></span><button class="btn" id="skinNext">&gt;</button></div>
     <div id="coinChip"></div>
+    <div id="pickRow"><button class="btn pick" id="mapBtn"><small>MAP</small><b id="mapPick"></b></button><button class="btn pick" id="lvlBtn"><small>LEVEL</small><b id="lvlPick"></b></button></div>
     <div class="menuBtns"><button id="ovBtn">Play</button><button class="btn" id="shopBtn">Shop</button><button class="btn" id="mpBtn">Multiplayer</button></div>
     <div id="ovHint">Enter / Space to start</div>
   </div>
 </div>
 
-<meta name="build" content="20261126j">
+<meta name="build" content="20261127a">
 <script>
 /* Update check: if the server has a newer build than this page, reload once so players never get stuck on an old copy. */
 (function () {
@@ -294,7 +302,7 @@
 })();
 </script>
 <script src="net-config.js"></script>
-<script src="game.js?v=20261126j"></script>
-<script src="net.js?v=20261126j"></script>
+<script src="game.js?v=20261127a"></script>
+<script src="net.js?v=20261127a"></script>
 </body>
 </html>
