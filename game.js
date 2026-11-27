@@ -1656,7 +1656,8 @@ function drawStall(p) {
   }
   ctx.fillStyle = '#5b4636'; ctx.fillRect(xlf, yTf, xrf - xlf, yGf - yTf);       // counter
   ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(xlf, yTf + (yGf - yTf) * 0.5, xrf - xlf, (yGf - yTf) * 0.5);
-  const n = 8, aw = (yGf - yTf) * 0.42;                                          // striped awning along the front
+  const n = xrf - xlf < 26 ? 0 : 8, aw = (yGf - yTf) * 0.42;                   // striped awning along the front (one block of colour when it is only a few pixels wide)
+  if (!n) { ctx.fillStyle = col; ctx.fillRect(xlf, yTf, xrf - xlf, aw); }
   for (let i = 0; i < n; i++) { ctx.fillStyle = i % 2 ? '#ffffff' : col; ctx.fillRect(xlf + (xrf - xlf) * i / n, yTf, (xrf - xlf) / n + 0.5, aw); }
   ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(xlf, yTf); ctx.lineTo(xrf, yTf); ctx.lineTo(xrb, yTb); ctx.lineTo(xlb, yTb); ctx.closePath(); ctx.fill();   // roof
   ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 1.5; ctx.stroke();
@@ -1849,7 +1850,7 @@ function drawLamp(p) {
   ctx.fillStyle = '#a3acbf'; ctx.fillRect(x - 1.3 * s, by - 40 * s, 2.6 * s, 38 * s);                  // pole
   ctx.fillStyle = '#7e889c'; ctx.fillRect(x - 5 * s, by - 43.5 * s, 10 * s, 4 * s);                     // lamp head
   ctx.fillStyle = '#ffeab0'; ctx.beginPath(); ctx.ellipse(x, by - 39.2 * s, 4.4 * s, 2 * s, 0, 0, TAU); ctx.fill();
-  if (curMap.lamps && qLevel < 2 && _pp.k > 0.3) {                                                                    // glow in the air (+ a pool of light on the road for the nearer lamps)
+  if (curMap.lamps && qLevel < 2 && _pp.k > (input.touch ? 0.5 : 0.3)) {   // phones: only nearer lamps get a halo (far halos are tiny and cost a lot to draw)                                                                    // glow in the air (+ a pool of light on the road for the nearer lamps)
     const r = 40 * s;
     ctx.globalAlpha = 0.5 * fa; ctx.drawImage(getGlow(), x - r, by - 39 * s - r, 2 * r, 2 * r);
     if (qLevel < 1 && _pp.k > 0.55) { const rw = r * 1.5, rh = rw * CONFIG.camera.tilt * _pp.k; ctx.globalAlpha = 0.2 * fa; ctx.drawImage(getGlow(), x - rw, by - rh, 2 * rw, 2 * rh); }
@@ -2175,11 +2176,17 @@ function updateFx(dt) {
   for (let i = 0; i < decals.length; i++) { const d = decals[i]; if (d.on && (d.life -= dt) <= 0) d.on = false; }
 }
 let last = 0, civAcc = 0, civCheck = 0;
-function frame(now) { requestAnimationFrame(frame); if (!document.hidden || net.mode !== 'host') tick(now, true); }
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (document.hidden && net.mode === 'host') return;
+  // host on a slow device: run extra simulation steps (no drawing) so the match keeps real-time speed for every player
+  for (let n = 0; net.mode === 'host' && last && now - last > 70 && n < 3; n++) tick(last + 50, false);
+  tick(now, true);
+}
 /* One simulation step. draw=false is used by the background driver so a hosting tab that is hidden keeps the match alive. */
 function tick(now, draw) {
-  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000 || 0.016)); last = now;
-  const raw = (now - lastRaw) / 1000; lastRaw = now;
+  const rdt = Math.max(0, Math.min(0.25, (now - last) / 1000 || 0.016)), dt = Math.min(0.05, rdt); last = now;   // rdt = real time passed (multiplayer playback uses it)
+  const raw = draw ? (now - lastRaw) / 1000 : 0; if (draw) lastRaw = now;   // only drawn frames count for the quality governor
   if (draw && raw > 0 && raw < 0.25) {                                  // performance governor: trade resolution for smoothness
     govAvg += (raw - govAvg) * 0.06; govT += raw;
     if (govT > 1.5) {
@@ -2197,7 +2204,7 @@ function tick(now, draw) {
     }
   }
   if (!player) { if (draw) render0(); return; }
-  if (net.mode === 'client') { netClientFrame(dt); if (draw) render(); return; }   // followers of a multiplayer host only mirror its world
+  if (net.mode === 'client') { netClientFrame(dt, rdt); if (draw) render(); return; }   // followers of a multiplayer host only mirror its world
 
   const running = true; // the menu shows bots roaming as an attract mode
   if (running) {

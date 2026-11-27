@@ -24,6 +24,7 @@ const PK_NAMES = Object.keys(PK_TYPES);
 const mp = {
   sb: null, ch: null, code: null, isHost: false, players: new Map(), bots: 6, started: false, hostSeen: false,
   inputAt: 0, lastIn: { a: 0, b: 0 }, snapAcc: 0, seq: 0, lastN: new Map(), lastFull: -99, snapAt: 0, neutrals: new Map(), peak: 1, ended: false,
+  rt: null, rtErr: 0, lastHt: null, snapGap: 0.2,
   inChs: new Map(), myIn: null, inReady: false, everSub: false, absent: new Map(), pkSig: '', syncAt: 0, warned: false, rxCount: 0,
 };
 const $ = (id) => document.getElementById(id);
@@ -243,11 +244,11 @@ function sendSnapshot() {
   for (let i = 0; i < units.length; i++) {
     const u = units[i]; if (!u.active || u.crowd) continue;
     cur.add(u.uid); const x = r(u.x), y = r(u.y), l = mp.lastN.get(u.uid);
-    if ((full || !l || Math.abs(l[0] - x) >= 2 || Math.abs(l[1] - y) >= 2) && (full || changed.length < MP.maxNeutralsPerSnap * 3)) { changed.push(u.uid, x, y); mp.lastN.set(u.uid, [x, y]); }
+    if ((full || !l || Math.abs(l[0] - x) >= 1 || Math.abs(l[1] - y) >= 1) && (full || changed.length < MP.maxNeutralsPerSnap * 3)) { changed.push(u.uid, x, y); mp.lastN.set(u.uid, [x, y]); }
   }
   const gone = []; for (const k of mp.lastN.keys()) if (!cur.has(k)) { gone.push(k); mp.lastN.delete(k); }
   const pkAll = pickups.map((p) => [r(p.x), r(p.y), PK_NAMES.indexOf(p.type), p.on ? 1 : 0]), sig = JSON.stringify(pkAll), pk = (full || sig !== mp.pkSig) ? pkAll : null; mp.pkSig = sig;   // pickups only when they changed
-  send({ t: 's', q: ++mp.seq, f: full ? 1 : 0, tl: r(game.timeLeft * 10) / 10, c: cs, n: b64(changed), r: b64(gone),
+  send({ t: 's', q: ++mp.seq, ht: Math.round(game.time * 1000) / 1000, f: full ? 1 : 0, tl: r(game.timeLeft * 10) / 10, c: cs, n: b64(changed), r: b64(gone),
     p: pk, e: net.events.splice(0) });
 }
 function standings() {
@@ -264,9 +265,41 @@ function netFinishMatch() {
   const msg = { t: 'end', st: standings() }; send(msg); showResult(msg);
 }
 
-/* --------------------------------------------------------------- CLIENT side ---- */
+/* --------------------------------------------------------------- CLIENT side ----
+   SMOOTH PLAYBACK: other crowds and civilians are drawn slightly in the past (about 1.5 snapshot gaps), between two
+   snapshots we already have, so network hiccups and slow snapshot rates never show as jerks. The clock drifts gently
+   (a few % faster or slower) to stay that far behind the host, and re-syncs if it falls far out. Your own crowd is still
+   predicted instantly on your device. */
+function netClockOnSnapshot(ht) {
+  if (mp.lastHt != null) { const gap = ht - mp.lastHt; if (gap > 0.02 && gap < 1.2) mp.snapGap += (gap - mp.snapGap) * 0.15; }
+  mp.lastHt = ht;
+  const want = ht - Math.min(0.5, mp.snapGap * 1.5 + 0.08);
+  if (mp.rt == null || Math.abs(mp.rt - want) > 0.7) { mp.rt = want; mp.rtErr = 0; } else mp.rtErr += (want - mp.rt - mp.rtErr) * 0.2;
+}
+function netClockStep(dt) { if (mp.rt != null) mp.rt += dt * (1 + clamp(mp.rtErr * 0.8, -0.08, 0.08)); }
+/* Position/velocity of a crowd leader at playback time t from its buffer [t,x,y,vx,vy, ...]; curved (Hermite) between samples. */
+const _sm = { x: 0, y: 0, vx: 0, vy: 0 };
+function sampleCrowd(b, t) {
+  const n = b.length; if (!n) return false;
+  if (t <= b[0]) { _sm.x = b[1]; _sm.y = b[2]; _sm.vx = b[3]; _sm.vy = b[4]; return true; }
+  for (let i = n - 5; i >= 0; i -= 5) {
+    if (b[i] > t) continue;
+    if (i + 5 < n) {
+      const T = b[i + 5] - b[i], s = T > 0 ? (t - b[i]) / T : 1, s2 = s * s, s3 = s2 * s;
+      const h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
+      _sm.x = h00 * b[i + 1] + h10 * T * b[i + 3] + h01 * b[i + 6] + h11 * T * b[i + 8];
+      _sm.y = h00 * b[i + 2] + h10 * T * b[i + 4] + h01 * b[i + 7] + h11 * T * b[i + 9];
+      _sm.vx = b[i + 3] + (b[i + 8] - b[i + 3]) * s; _sm.vy = b[i + 4] + (b[i + 9] - b[i + 4]) * s;
+    } else {                                                                  // ran past the newest sample: coast briefly on its velocity
+      const e = Math.min(0.25, t - b[i]); _sm.x = b[i + 1] + b[i + 3] * e; _sm.y = b[i + 2] + b[i + 4] * e; _sm.vx = b[i + 3]; _sm.vy = b[i + 4];
+    }
+    return true;
+  }
+  return false;
+}
+
 function clientStartMatch(m) {
-  mp.snapAt = performance.now(); mp.warned = false;
+  mp.snapAt = performance.now(); mp.warned = false; mp.rt = null; mp.lastHt = null; mp.snapGap = 0.2;
   if (mp.started) { ensureCrowds(m.crowds); return; }
   setMap(m.map);                                              // the host's map decides the layout
   resetWorld(); net.mode = 'client'; mp.started = true; mp.ended = false; pickups.length = 0; player = null;
@@ -307,21 +340,27 @@ function clientSyncCount(c, count) {
 }
 function clientOnSnapshot(s) {
   mp.snapAt = performance.now(); game.timeLeft = s.tl;
+  const ht = s.ht != null ? s.ht : performance.now() / 1000; netClockOnSnapshot(ht);
   for (const e of s.c) {
     const c = crowdById(e[0]); if (!c) continue;
     const alive = e[8] === 1;
-    if (alive && !c.alive) { respawnCrowd(c, e[1], e[2]); if (c === player) { cam.x = e[1]; cam.y = e[2]; } }
+    if (alive && !c.alive) { respawnCrowd(c, e[1], e[2]); c.nb = []; if (c === player) { cam.x = e[1]; cam.y = e[2]; } }
     else if (!alive && c.alive) clientRemoveCrowd(c);
     if (!alive) continue;
     const n = c.net || (c.net = {}); n.x = e[1]; n.y = e[2]; n.vx = e[3]; n.vy = e[4]; n.speed = e[7]; n.boost = e[6];
+    const b = c.nb || (c.nb = []);
+    if (b.length && ht <= b[b.length - 5]) b.length = 0;                     // host clock went backwards (new match): start over
+    b.push(ht, e[1], e[2], e[3], e[4]);
+    if (b.length > 60 && mp.rt != null) { let k = 0; while (k + 10 < b.length && b[k + 5] < mp.rt - 0.5) k += 5; if (k) b.splice(0, k); }
     c.fx = {}; if (e[9]) FX_KEYS.forEach((k, i) => { if (e[9][i] > 0) c.fx[k] = game.time + e[9][i]; });
     if (c.count !== e[5]) { const old = c.count; clientSyncCount(c, e[5]); if (c === player && e[5] > old) { sfxCollect(); bounceCount(); haptic(8); } }
   }
   const ch = unb64(s.n), gone = unb64(s.r);                                 // civilians
   for (let i = 0; i < ch.length; i += 3) {
     let u = mp.neutrals.get(ch[i]);
-    if (!u) { u = allocUnit(ch[i + 1], ch[i + 2]); if (!u) continue; mp.neutrals.set(ch[i], u); }
-    u.sx = ch[i + 1]; u.sy = ch[i + 2]; u.seenQ = s.q;
+    if (!u) { u = allocUnit(ch[i + 1], ch[i + 2]); if (!u) continue; mp.neutrals.set(ch[i], u); u.t0 = u.t1 = ht; u.x0 = u.x1 = ch[i + 1]; u.y0 = u.y1 = ch[i + 2]; }
+    else { u.x0 = u.x; u.y0 = u.y; u.t0 = mp.rt != null ? Math.min(mp.rt, ht - 0.03) : ht; u.t1 = ht; u.x1 = ch[i + 1]; u.y1 = ch[i + 2]; }   // walk on from where it is drawn now to the new spot, so it never jumps
+    u.seenQ = s.q;
   }
   for (let i = 0; i < gone.length; i++) { const u = mp.neutrals.get(gone[i]); if (u) { freeUnit(u); mp.neutrals.delete(gone[i]); } }
   if (s.f) for (const [k, u] of mp.neutrals) if (u.seenQ !== s.q) { freeUnit(u); mp.neutrals.delete(k); }
@@ -344,7 +383,8 @@ function netSendInput() {
   }
 }
 /* One frame on a client: no authority, just smooth motion of what the host reported. */
-function netClientFrame(dt) {
+function netClientFrame(dt, rdt) {
+  rdt = rdt || dt; const pdt = Math.min(0.1, rdt);                             // slow phone frames: playback and your own crowd still move in real time
   game.time += dt; game.timeLeft = Math.max(0, game.timeLeft - dt);
   rebuildGrid(); updateCamera(dt);
   const idle = (performance.now() - mp.snapAt) / 1000;                         // watchdog: the host (or our connection) went quiet
@@ -352,27 +392,30 @@ function netClientFrame(dt) {
   if (idle > MP.hostSilence && !mp.warned) { mp.warned = true; feed('Connection is slow - reconnecting...', '#ffcf33', true); }
   else if (idle < 2 && mp.warned) { mp.warned = false; feed('Reconnected!', '#4ade80', true); }
   const age = Math.min(0.4, (performance.now() - mp.snapAt) / 1000);
+  netClockStep(rdt);
   for (const c of crowds) {
     if (!c.alive || !c.net) continue;
     const L = c.leader, n = c.net;
-    if (c === player) {                                                    // predicted locally, gently pulled toward the host's version
-      updateLeader(c, dt);
-      const tx = n.x + n.vx * (age + 0.1), ty = n.y + n.vy * (age + 0.1), k = Math.min(1, 3.5 * dt);
-      if (Math.hypot(L.x - tx, L.y - ty) > 260) { L.x = tx; L.y = ty; } else { L.x += (tx - L.x) * k; L.y += (ty - L.y) * k; }
+    if (c === player) {                                                    // predicted locally; only a real disagreement with the host is corrected, gently
+      updateLeader(c, pdt);
+      const tx = n.x + n.vx * (age + 0.1), ty = n.y + n.vy * (age + 0.1), ex = tx - L.x, ey = ty - L.y, err = Math.hypot(ex, ey);
+      if (err > 260) { L.x = tx; L.y = ty; } else if (err > 28) { const k = Math.min(1, 2.5 * pdt) * (err - 28) / err; L.x += ex * k; L.y += ey * k; }
     } else {
-      const tx = n.x + n.vx * age, ty = n.y + n.vy * age, k = Math.min(1, 12 * dt);
-      L.x += (tx - L.x) * k; L.y += (ty - L.y) * k; L.vx = n.vx; L.vy = n.vy; c.speed = n.speed; c.boosting = !!n.boost;
-      if (n.vx * n.vx + n.vy * n.vy > 4) c.angle = Math.atan2(n.vy, n.vx);
+      if (c.nb && mp.rt != null && sampleCrowd(c.nb, mp.rt)) { L.x = _sm.x; L.y = _sm.y; L.vx = _sm.vx; L.vy = _sm.vy; }
+      else { const k = Math.min(1, 12 * dt); L.x += (n.x - L.x) * k; L.y += (n.y - L.y) * k; L.vx = n.vx; L.vy = n.vy; }
+      c.speed = n.speed; c.boosting = !!n.boost;
+      if (L.vx * L.vx + L.vy * L.vy > 4) c.angle = Math.atan2(L.vy, L.vx);
       pushTrail(c);
     }
   }
   for (const c of crowds) {
     if (!c.alive) continue;
-    for (let j = 0; j < c.units.length; j++) { const u = c.units[j]; updateFollower(u, c, j, dt, inView(u.x, u.y, 60)); }
+    for (let j = 0; j < c.units.length; j++) { const u = c.units[j]; updateFollower(u, c, j, Math.min(0.066, pdt), inView(u.x, u.y, 60)); }
   }
-  for (const u of mp.neutrals.values()) {                                  // civilians glide to where the host says they are
-    const dx = u.sx - u.x, dy = u.sy - u.y, k = Math.min(1, 9 * dt);
-    u.x += dx * k; u.y += dy * k; u.vx = dx * 7; u.vy = dy * 7;
+  const rt = mp.rt != null ? mp.rt : 0, idt = rdt > 0 ? 1 / rdt : 0;
+  for (const u of mp.neutrals.values()) {                                  // civilians walk evenly between the spots the host reported
+    const f = u.t1 > u.t0 ? clamp((rt - u.t0) / (u.t1 - u.t0), 0, 1) : 1, nx = u.x0 + (u.x1 - u.x0) * f, ny = u.y0 + (u.y1 - u.y0) * f;
+    u.vx = (nx - u.x) * idt; u.vy = (ny - u.y) * idt; u.x = nx; u.y = ny;
   }
   updateFx(dt);
   if (player && player.alive) mp.peak = Math.max(mp.peak, crowdSize(player));
