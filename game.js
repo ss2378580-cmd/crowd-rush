@@ -37,7 +37,7 @@ const CONFIG = {
     minSizeSpeed: 0.78,      // ...but never below this fraction
   },
   boost: { max: 100, drain: 40, regen: 16, minToStart: 20 },
-  units: { radius: 8, leaderRadius: 13, maxUnits: 3200, collectExtra: 3, fightExtra: 5 }, // fightExtra = extra reach when crowds touch (bigger = easier to catch someone)
+  units: { radius: 8, leaderRadius: 13, maxUnits: 3200, collectExtra: 3, fightExtra: 5, netExtra: 10 }, // netExtra: extra reach for online players, whose screen is a moment behind the host // fightExtra = extra reach when crowds touch (bigger = easier to catch someone)
   civilians: {
     count: 800,           // neutral people kept on the map
     respawnPerSec: 45,
@@ -59,9 +59,10 @@ const CONFIG = {
     difficultyMax: 0.3,      // ...capped (scales bot speed, sight, aggression)
   },
   combat: {
-    grabInterval: 0.03,   // sec between units the bigger crowd merges from a smaller one it touches (higher = easier to escape)
-    maxBatch: 2, batchPerRatio: 1, batchRange: 45, // snowball: up to maxBatch people flip per touch, more when the size gap is big
-    absorbBoost: 20, absorbTurbo: 1, streakWindow: 9, // rewards for swallowing a whole crowd
+    // Eating: while crowds touch, people flow from the smaller to the bigger one at drainBase + drainPerSqrt * sqrt(size when the contact began)
+    // per second (10 people: about 0.6 s, 100: about 2.3 s, 1000: about 8 s). Break contact to escape.
+    drainBase: 5, drainPerSqrt: 4, contactMemory: 0.35,
+    absorbBoost: 20, absorbTurbo: 0, streakWindow: 9, // rewards for swallowing a whole crowd (no sudden speed burst)
     leaderDuelRatio: 2.0, // (unused for unequal crowds now; kept for tuning ties)
     shakeOnKillSize: 8,   // shake when a crowd at least this big is eliminated near you
   },
@@ -160,7 +161,7 @@ const GL = (function () {
       '  vec2 ov = max(max(-w, w - vec2(uWorld)), vec2(0.0));',
       '  col = mix(col, uSea, smoothstep(150.0, 450.0, max(ov.x, ov.y)) * (1.0 - smoothstep(0.25, 0.55, k)));   // far open sea: one calm colour, so the edge of the map texture never shows',
       '  vec2 d = w - uDetOrg;',
-      '  vec4 t = texture(uDet, d / uDetSize);',
+      '  vec4 t = texture(uDet, w / uDetSize);',
       '  if (uDetOn > 0.5) {',
       '    float edge = min(min(d.x, uDetSize - d.x), min(d.y, uDetSize - d.y));',
       '    float a = clamp(edge / 60.0, 0.0, 1.0) * t.a * smoothstep(0.5, 0.75, k);',
@@ -192,10 +193,12 @@ const GL = (function () {
       if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
       gl.uniform1i(U.uBase, 0); api.ready = true;
     };
-    api.setDetail = (src) => {
+    api.detInit = (T) => {                                    // wrap-around close-up texture, filled strip by strip
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, ph);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); api.detOk = true;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, T, T, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
     };
+    api.detPut = (x, y, src) => { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, ph); gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, src); };
     api.draw = (W, H, d) => {
       if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
       gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
@@ -901,22 +904,9 @@ function grabUnit(winner, loser, u) {
 function resolveFight(a, b) {
   const ca = a.crowd, cb = b.crowd, sa = crowdSize(ca), sb = crowdSize(cb);
   if (sa !== sb) {
-    if (fxOn(sa > sb ? cb : ca, 'shield')) return;      // the smaller crowd has a shield: nothing happens
-    // The bigger crowd merges the smaller one's units into itself, a few at a time. Run away to stop it.
+    // The bigger crowd drains the smaller one while they touch (see drainPass). Run away to stop it.
     const winner = sa > sb ? ca : cb, loser = sa > sb ? cb : ca, lu = a.crowd === loser ? a : b;
-    if (game.time < (loser.grabReady || 0)) return;
-    loser.grabReady = game.time + CONFIG.combat.grabInterval;
-    if (!lu.isLeader) {
-      grabUnit(winner, loser, lu);
-      // SNOWBALL: the bigger the size gap, the more of the loser's nearby people switch sides in one touch
-      const C = CONFIG.combat, batch = Math.min(C.maxBatch, Math.floor(Math.max(sa, sb) / Math.max(1, Math.min(sa, sb))) * C.batchPerRatio);
-      for (let n = 1, i = loser.units.length - 1; n < batch && i >= 0; i--) {
-        const o = loser.units[i]; if (!o) continue;
-        const dx = o.x - lu.x, dy = o.y - lu.y;
-        if (dx * dx + dy * dy < C.batchRange * C.batchRange) { grabUnit(winner, loser, o); n++; }
-      }
-    } else if (loser.units.length > 0) grabUnit(winner, loser, loser.units[loser.units.length - 1]);
-    else absorbCrowd(winner, loser);          // nothing left but the leader: it joins the winner
+    startDrain(winner, loser, lu.x, lu.y);
     return;
   }
   // equal sizes: fight one-on-one
@@ -924,6 +914,56 @@ function resolveFight(a, b) {
   else if (a.isLeader) leaderHit(ca, b);
   else if (b.isLeader) leaderHit(cb, a);
   else { killUnit(a); killUnit(b); }
+}
+
+/* EATING, one person at a time, at a steady rate while the crowds are touching. A big crowd's grouped figures
+   (one figure = 5 or 25 people) give up one person at a time too, so big and small crowds lose people at the same pace. */
+function startDrain(winner, loser, x, y) {
+  if (fxOn(loser, 'shield')) {                                // shielded: nothing happens, but say so instead of silently failing
+    if ((winner.isPlayer || loser.isPlayer) && game.time - (loser.shNote || -9) > 1.5) {
+      loser.shNote = game.time; popRing(x, y, '#4cc9ff');
+      feed(winner.isPlayer ? loser.name + ' has a shield!' : 'Your shield saved you!', '#4cc9ff', true);
+    }
+    return;
+  }
+  if (loser.drainBy !== winner || game.time - (loser.drainAt || -9) > CONFIG.combat.contactMemory) { loser.drainStart = crowdSize(loser); loser.drainAcc = 0; }
+  loser.drainBy = winner; loser.drainAt = game.time; loser.drainX = x; loser.drainY = y;
+}
+const crowdRadius = (c) => Math.min(260, 20 + 6 * Math.sqrt(crowdSize(c)));   // rough size of a crowd's blob on the ground
+function drainPass(dt) {
+  const C = CONFIG.combat;
+  // two crowds standing on top of each other always start eating, even if no two figures happen to be touching
+  for (let i = 0; i < crowds.length; i++) {
+    const a = crowds[i]; if (!a.alive) continue;
+    for (let j = i + 1; j < crowds.length; j++) {
+      const b = crowds[j]; if (!b.alive || allied(a, b) || crowdSize(a) === crowdSize(b)) continue;
+      const d = Math.hypot(a.leader.x - b.leader.x, a.leader.y - b.leader.y);
+      if (d < 0.5 * (crowdRadius(a) + crowdRadius(b))) { const w = crowdSize(a) > crowdSize(b) ? a : b, l = w === a ? b : a; if (!l.drainBy || l.drainBy === w) startDrain(w, l, w.leader.x, w.leader.y); }
+    }
+  }
+  for (let i = 0; i < crowds.length; i++) {
+    const c = crowds[i]; if (!c.alive || !c.drainBy) continue;
+    const w = c.drainBy; if (!w.alive || allied(w, c) || crowdSize(w) <= crowdSize(c) || fxOn(c, 'shield')) { c.drainBy = null; continue; }
+    // once they have touched, eating goes on while the two crowds overlap (not only while two figures happen to touch),
+    // and stops when the smaller one gets away
+    const d = Math.hypot(w.leader.x - c.leader.x, w.leader.y - c.leader.y), near = d < 0.8 * (crowdRadius(w) + crowdRadius(c));
+    if (near) { c.drainAt = game.time; c.drainX = w.leader.x; c.drainY = w.leader.y; }
+    else if (game.time - c.drainAt > C.contactMemory) { c.drainBy = null; continue; }
+    c.drainAcc += (C.drainBase + C.drainPerSqrt * Math.sqrt(c.drainStart || 1)) * dt;
+    for (let n = 0; c.drainAcc >= 1 && c.alive && n < 60; n++) { c.drainAcc -= 1; takeOne(w, c); }
+  }
+}
+function takeOne(winner, loser) {
+  if (!loser.units.length) { absorbCrowd(winner, loser); return; }    // only the leader is left: it joins the winner
+  let best = null, bd = Infinity;
+  for (let i = 0; i < loser.units.length; i++) { const u = loser.units[i], d = (u.x - loser.drainX) ** 2 + (u.y - loser.drainY) ** 2; if (d < bd) { bd = d; best = u; } }
+  if (best.w === 1) { grabUnit(winner, loser, best); return; }
+  best.w -= 1; best.r = CONFIG.units.radius * weightScale(best.w); loser.count -= 1;   // a grouped figure hands over one person
+  const u = allocUnit(best.x, best.y);
+  if (u) { u.crowd = winner; u.idx = winner.units.length; winner.units.push(u); winner.count += 1; u.popT = game.time; if (winner.units.length > CONFIG.crowd.maxVisual + 15) compactCrowd(winner); }
+  else { const t = winner.units[winner.units.length - 1]; if (t) { t.w += 1; t.r = CONFIG.units.radius * weightScale(t.w); winner.count += 1; } else { best.w += 1; best.r = CONFIG.units.radius * weightScale(best.w); loser.count += 1; return; } }
+  popRing(best.x, best.y, winner.color);
+  if (winner.isPlayer) { sfxCollect(); bounceCount(); haptic(8); } else if (loser.isPlayer) haptic(12);
 }
 
 const members = [];
@@ -952,7 +992,8 @@ function collisionPass() {
             const lim = rr + E.collectExtra;
             if (dx * dx + dy * dy < lim * lim) convert(b, a.crowd);
           } else if (b.crowd !== a.crowd && !allied(a.crowd, b.crowd) && a.uid < b.uid) { // enemy contact => fight
-            const lim = rr + E.fightExtra;
+            if (game.time - a.popT < 0.6 || game.time - b.popT < 0.6) continue;   // someone who just switched sides is still walking over: no new fights yet
+            const lim = rr + E.fightExtra + (a.crowd.remote || b.crowd.remote ? E.netExtra : 0);
             if (dx * dx + dy * dy < lim * lim) { resolveFight(a, b); if (!a.active || !a.crowd) break; }
           }
         }
@@ -1408,8 +1449,8 @@ function paintGround(g, rect) {
   // beach: dark wet sand, then dry sand, with a few speckles
   g.fillStyle = '#bfa974'; rr(132, 80); g.fill();
   g.fillStyle = '#e9d6a0'; rr(118, 74); g.fill();
-  g.fillStyle = 'rgba(120,95,50,0.18)';
-  for (let i = 0; i < 900; i++) { const a = rnd(0, 4 * (WORLD + 200)), L = WORLD + 200, sd = Math.floor(a / L), u = a - sd * L - 100, o = rnd(40, 110);
+  g.fillStyle = 'rgba(120,95,50,0.18)'; let sd0 = 12345; const srnd = (a, b) => a + (b - a) * ((sd0 = (sd0 * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 900; i++) { const a = srnd(0, 4 * (WORLD + 200)), L = WORLD + 200, sd = Math.floor(a / L), u = a - sd * L - 100, o = srnd(40, 110);
     const x = sd === 0 ? u : sd === 1 ? WORLD + o : sd === 2 ? WORLD - u : -o, y = sd === 0 ? -o : sd === 1 ? u : sd === 2 ? WORLD + o : WORLD - u; g.fillRect(x, y, 3, 2); }
   // seawall: shadowed stone with a lighter top edge, then the island itself
   g.fillStyle = '#5d6577'; rr(40, 28); g.fill();
@@ -1487,16 +1528,49 @@ function buildGround() {
 buildGround();
 /* DETAIL WINDOW: the whole-map texture is low resolution (memory), which looks blocky when the camera is close. So a small, sharper copy of the ground around
    the camera is repainted whenever the camera has moved a bit, and near rows are drawn from that instead. */
-const DET = { size: input.touch ? 1400 : 1500, scale: input.touch ? 1.0 : 1.3, cv: null, g: null, cx: 0, cy: 0, x0: 0, y0: 0, ok: false };
+const DET = { size: input.touch ? 1400 : 1500, scale: input.touch ? 1.0 : 1.3, cv: null, g: null, cx: 0, cy: 0, x0: 0, y0: 0, ok: false, T: 0 };
 function updateDetail() {
   if (cam.zoom * DPR < GS * 1.3) { DET.ok = false; if (GL) GL.detOk = false; return; }
+  if (GL && GL.ready && !GL.lost) { updateDetailGL(); return; }
   if (!DET.cv) { DET.cv = document.createElement('canvas'); DET.cv.width = DET.cv.height = Math.round(DET.size * DET.scale); DET.g = DET.cv.getContext('2d'); }
   if (DET.ok && Math.abs(cam.x - DET.cx) < DET.size * 0.12 && Math.abs(cam.y - DET.cy) < DET.size * 0.12) return;
   DET.cx = cam.x; DET.cy = cam.y; DET.x0 = cam.x - DET.size / 2; DET.y0 = cam.y - DET.size / 2;
   const g = DET.g; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, DET.cv.width, DET.cv.height);
   g.setTransform(DET.scale, 0, 0, DET.scale, -DET.x0 * DET.scale, -DET.y0 * DET.scale);
   paintGround(g, { x0: DET.x0, y0: DET.y0, x1: DET.x0 + DET.size, y1: DET.y0 + DET.size }); DET.ok = true;
-  if (GL && GL.ready && !GL.lost) { try { GL.setDetail(DET.cv); } catch (e) { GL.detOk = false; } }
+}
+/* GPU version: the close-up texture wraps around, so when the camera moves only the newly exposed 100-unit strip is
+   painted and uploaded (a few ms) instead of the whole window (which froze phones for a moment every few steps). */
+const DSTEP = 100;
+let detStrip = null;
+function detPaint(x0, y0, x1, y1) {
+  const S = DET.size, sc = DET.scale, T = DET.T;
+  if (!detStrip) detStrip = document.createElement('canvas');
+  for (let ya = y0; ya < y1;) {
+    const yb = Math.min(y1, (Math.floor(ya / S) + 1) * S);
+    for (let xa = x0; xa < x1;) {
+      const xb = Math.min(x1, (Math.floor(xa / S) + 1) * S), w = Math.round((xb - xa) * sc), h = Math.round((yb - ya) * sc);
+      if (w > 0 && h > 0) {
+        detStrip.width = w; detStrip.height = h; const g = detStrip.getContext('2d');
+        g.setTransform(sc, 0, 0, sc, -xa * sc, -ya * sc);
+        paintGround(g, { x0: xa, y0: ya, x1: xb, y1: yb });
+        GL.detPut(((Math.round(xa * sc) % T) + T) % T, ((Math.round(ya * sc) % T) + T) % T, detStrip);
+      }
+      xa = xb;
+    }
+    ya = yb;
+  }
+}
+function updateDetailGL() {
+  const S = DET.size;
+  if (!DET.T) { DET.T = Math.round(S * DET.scale); GL.detInit(DET.T); }
+  const nx = Math.round((cam.x - S / 2) / DSTEP) * DSTEP, ny = Math.round((cam.y - S / 2) / DSTEP) * DSTEP;
+  if (!DET.ok || Math.abs(nx - DET.x0) >= S / 2 || Math.abs(ny - DET.y0) >= S / 2) {     // first time / jumped far: paint it all
+    DET.x0 = nx; DET.y0 = ny; detPaint(nx, ny, nx + S, ny + S); DET.ok = true; GL.detOk = true; return;
+  }
+  // move at most one strip per axis per frame; the shader fades the window edge so this is never visible
+  if (nx !== DET.x0) { const x = DET.x0 + Math.sign(nx - DET.x0) * DSTEP; detPaint(x > DET.x0 ? DET.x0 + S : x, DET.y0, x > DET.x0 ? x + S : DET.x0, DET.y0 + S); DET.x0 = x; }
+  else if (ny !== DET.y0) { const y = DET.y0 + Math.sign(ny - DET.y0) * DSTEP; detPaint(DET.x0, y > DET.y0 ? DET.y0 + S : y, DET.x0 + S, y > DET.y0 ? y + S : DET.y0); DET.y0 = y; }
 }
 
 /* Water life that moves: sparkles, foam waves rolling onto the beach, buoys and sailing boats. */
@@ -1908,7 +1982,7 @@ function drawWeather() {
 }
 function render() {
   if (!(window.innerWidth > 20 && window.innerHeight > 20)) return;
-  _sfBudget = input.touch ? 8 : 14;     // hidden / minimised window: nothing to draw
+  _sfBudget = input.touch ? 4 : 14;     // hidden / minimised window: nothing to draw
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   cam.shx = game.shake ? rnd(-game.shake, game.shake) : 0; cam.shy = game.shake ? rnd(-game.shake, game.shake) : 0;
   const Wc = cam.Wc, Hc = cam.Hc, tilt = CONFIG.camera.tilt;
@@ -2179,8 +2253,10 @@ let last = 0, civAcc = 0, civCheck = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   if (document.hidden && net.mode === 'host') return;
-  // host on a slow device: run extra simulation steps (no drawing) so the match keeps real-time speed for every player
-  for (let n = 0; net.mode === 'host' && last && now - last > 70 && n < 3; n++) tick(last + 50, false);
+  // slow frame (busy phone): split the time into equal simulation steps and draw once, so the game runs at the same
+  // speed on every device instead of slowing down. Clients only mirror the host, so they never need this.
+  const gap = now - last;
+  if (last && net.mode !== 'client' && gap > 50 && gap < 400) { const steps = Math.min(4, Math.ceil(gap / 50)), h = gap / steps; for (let i = 1; i < steps; i++) tick(last + h, false); }
   tick(now, true);
 }
 /* One simulation step. draw=false is used by the background driver so a hosting tab that is hidden keeps the match alive. */
@@ -2228,7 +2304,7 @@ function tick(now, draw) {
     }
     // civilians: only simulate those near the camera
     for (let i = 0; i < units.length; i++) { const u = units[i]; if (u.active && !u.crowd && (inView(u.x, u.y, 100) || u.vx * u.vx + u.vy * u.vy > 1)) updateNeutral(u, dt); }
-    if (game.state === 'playing') { magnetPass(dt); collisionPass(); pickupPass(); if (player.alive) checkMilestones(); }
+    if (game.state === 'playing') { magnetPass(dt); collisionPass(); drainPass(dt); pickupPass(); if (player.alive) checkMilestones(); }
     if (net.mode === 'host') netHostTick(dt);
 
     updateFx(dt);

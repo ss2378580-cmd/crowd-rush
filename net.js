@@ -273,7 +273,7 @@ function netFinishMatch() {
 function netClockOnSnapshot(ht) {
   if (mp.lastHt != null) { const gap = ht - mp.lastHt; if (gap > 0.02 && gap < 1.2) mp.snapGap += (gap - mp.snapGap) * 0.15; }
   mp.lastHt = ht;
-  const want = ht - Math.min(0.5, mp.snapGap * 1.5 + 0.08);
+  const want = ht - Math.min(0.4, mp.snapGap * 1.1 + 0.05);
   if (mp.rt == null || Math.abs(mp.rt - want) > 0.7) { mp.rt = want; mp.rtErr = 0; } else mp.rtErr += (want - mp.rt - mp.rtErr) * 0.2;
 }
 function netClockStep(dt) { if (mp.rt != null) mp.rt += dt * (1 + clamp(mp.rtErr * 0.8, -0.08, 0.08)); }
