@@ -1,6 +1,14 @@
 # Crowd Rush
 
-A browser crowd game (HTML5 canvas, vanilla JS, no build step). Open `index.html` through any static server.
+**[Play it now](https://crowd-rush-ten.vercel.app)**: free, in your browser, on a computer or phone.
+
+You start alone in a busy city. Run into people to grow your crowd, swallow the smaller crowds, and keep away from the bigger ones. There are four maps and three difficulty levels, and you can play online with friends.
+
+**Controls:** move the mouse to steer. Click or press Space to boost.
+
+## Code
+
+Plain JavaScript on an HTML5 canvas, with no build step. To run it yourself, open `index.html` through any static server.
 
 - `index.html` - page, HUD and menus
 - `game.js` - the whole game (simulation, rendering, UI)
@@ -10,4 +18,4 @@ A browser crowd game (HTML5 canvas, vanilla JS, no build step). Open `index.html
 - `sw.js`, `manifest.webmanifest` - installable offline app
 - `version.json` + the `build` meta tag in `index.html` - bump both on every release so players auto-update
 
-Deployed on Vercel as its own project, separate from LearnOS.
+Deployed on Vercel.
